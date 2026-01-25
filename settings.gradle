@@ -1,0 +1,26 @@
+pluginManagement {
+    repositories {
+        mavenLocal()
+        gradlePluginPortal()
+        maven { url = 'https://maven.neoforged.net/releases' }
+    }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.8.0'
+}
+
+// Busca la carpeta hermana subiendo un nivel (..) desde el directorio del proyecto actual
+def apiProjectDir = file('../GenX API 1.21 NeoForge')
+
+// Comprueba si esa carpeta realmente existe en tu ordenador.
+if (apiProjectDir.exists()) {
+    // Si existe, le decimos a Gradle que la incluya en la compilación.
+    // Esto activa el "modo de desarrollo en vivo".
+    println "-> Modo Desarrollo: Proyecto 'genx_api' encontrado. Enlazando código fuente."
+    includeBuild apiProjectDir
+} else {
+    // Si no existe (por ejemplo, en el PC de un amigo), simplemente informamos y no hacemos nada.
+    // Gradle buscará un JAR en la carpeta 'libs' como plan B.
+    println "-> Modo Producción: Proyecto 'genx_api' no encontrado. Se usará el JAR."
+}

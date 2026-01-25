@@ -1,0 +1,22 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "javareforged:font/mc_ten.png",
+      "ascent": 7,
+      "height": 15,
+      "chars": [
+        " !\"#$%&'()*+,-./0123",
+        "456789:;<=>?@ABCDEFG",
+        "HIJKLMNOPQRSTUVWXYZ[",
+        "\\]^_`abcdefghijklmno",
+        "pqrstuvwxyz{|}~ ¡¢£¤",
+        "¥¦§¨©ª«¬®¯°±²³´µ¶·¸¹",
+        "º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍ",
+        "ÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàá",
+        "âãäåæçèéêëìíîïðñòóôõ",
+        "ö÷øùúûüýþÿ          "
+      ]
+    }
+  ]
+}

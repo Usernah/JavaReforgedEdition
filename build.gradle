@@ -1,0 +1,156 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'idea'
+    id 'net.neoforged.moddev' version '2.0.107'
+    // id 'com.github.johnrengelman.shadow' version '8.1.1' // Desactivado, usaremos JarJar nativo
+}
+
+version = mod_version
+group = mod_group_id
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            // Activa el control manual de la ventana inicial
+            systemProperty 'neoforge.earlywindow.control', 'true'
+
+            // Define el nombre de TU proveedor (el que devuelve el método name() en tu clase)
+            systemProperty 'neoforge.earlywindow.provider', 'JavaReforgedDisplay'
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+dependencies {
+    implementation 'net.alnv:reforgedapi:0.1.0'
+
+    def javacpp_ver = "1.5.10"
+    def ffmpeg_ver = "6.1.1-${javacpp_ver}"
+    def javafx_ver = "21" // Versión compatible con Java 21
+
+    // 1. JavaCPP y FFmpeg (Como antes)
+    [
+            "org.bytedeco:javacpp:${javacpp_ver}",
+            "org.bytedeco:ffmpeg:${ffmpeg_ver}",
+            "org.bytedeco:ffmpeg:${ffmpeg_ver}:windows-x86_64"
+    ].each { dep ->
+        implementation dep
+        jarJar(dep) { version { strictly dep.contains('ffmpeg') && !dep.contains('windows') ? ffmpeg_ver : javacpp_ver } }
+        additionalRuntimeClasspath dep
+    }
+
+    // 2. JavaCV con exclusión
+    implementation("org.bytedeco:javacv:${javacpp_ver}") {
+        exclude group: 'org.openjfx'
+    }
+    jarJar("org.bytedeco:javacv:${javacpp_ver}") { version { strictly javacpp_ver } }
+    additionalRuntimeClasspath "org.bytedeco:javacv:${javacpp_ver}"
+
+    // 3. LA SOLUCIÓN: Añadir los módulos de JavaFX que JavaCV reclama
+    // Esto evita el "Module javafx.graphics not found"
+    def javafxModules = ['javafx-base', 'javafx-graphics', 'javafx-controls']
+    javafxModules.each { module ->
+        // Solo para el entorno de desarrollo (IDE) para que el juego inicie
+        runtimeOnly "org.openjfx:${module}:${javafx_ver}:win"
+        additionalRuntimeClasspath "org.openjfx:${module}:${javafx_ver}:win"
+
+        // NO los pongas en jarJar. En el mod final, los usuarios no los necesitarán
+        // si cargamos las clases manualmente como hicimos en el VideoRenderer.
+    }
+}
+
+
+
+
+
+
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [minecraft_version      : minecraft_version,
+                             minecraft_version_range: minecraft_version_range,
+                             neo_version            : neo_version,
+                             neo_version_range      : neo_version_range,
+                             loader_version_range   : loader_version_range,
+                             mod_id                 : mod_id,
+                             mod_name               : mod_name,
+                             mod_license            : mod_license,
+                             mod_version            : mod_version,
+                             mod_authors            : mod_authors,
+                             mod_description        : mod_description]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/repo"
+        }
+    }
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}

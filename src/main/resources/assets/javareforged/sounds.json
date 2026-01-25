@@ -1,0 +1,22 @@
+{
+  "ui.hover": {
+    "category": "master",
+    "sounds": [ "javareforged:ui/focus_rem" ]
+  },
+  "ui.click": {
+    "category": "master",
+    "sounds": [ "javareforged:ui/press_rem" ]
+  },
+  "ui.char": {
+    "category": "master",
+    "sounds": [ "javareforged:ui/scroll_rem" ]
+  },
+  "ui.back": {
+    "category": "master",
+    "sounds": [ "javareforged:ui/back_rem" ]
+  },
+  "ui.block": {
+    "category": "master",
+    "sounds": [ "javareforged:ui/craftfail_rem" ]
+  }
+}

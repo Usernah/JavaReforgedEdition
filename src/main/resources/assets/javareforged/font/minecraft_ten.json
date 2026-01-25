@@ -1,0 +1,12 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "javareforged:minecraft_ten.ttf",
+      "shift": [0, 0],
+      "size": 10.0,
+      "oversample": 2.0,
+      "point_scale": true
+    }
+  ]
+}

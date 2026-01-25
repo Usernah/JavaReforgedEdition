@@ -1,0 +1,1 @@
+Pon aquí los archivos de tu mapa (carpetas region, poi, entities y el archivo gamedata.json).
