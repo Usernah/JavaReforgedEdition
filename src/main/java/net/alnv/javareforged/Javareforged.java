@@ -68,10 +68,6 @@ public class Javareforged {
     // The constructor for the mod class is the first code that is run when your mod is loaded.
     // FML will recognize some parameter types like IEventBus or ModContainer and pass them in automatically.
     public Javareforged(IEventBus modEventBus, ModContainer modContainer) {
-        // Inicializar nuestros sistemas personalizados aquí.
-
-        // Register the commonSetup method for modloading
-        modEventBus.addListener(this::commonSetup);
 
         // Register the Deferred Register to the mod event bus so blocks get registered
         BLOCKS.register(modEventBus);
@@ -101,14 +97,23 @@ public class Javareforged {
     }
 
     private void commonSetup(final FMLCommonSetupEvent event) {
-        // Some common setup code
-        LOGGER.info("HELLO FROM COMMON SETUP");
-
+        // ESTO dispara el EarlySplash de inmediato
         if (Config.logDirtBlock) LOGGER.info("DIRT BLOCK >> {}", BuiltInRegistries.BLOCK.getKey(Blocks.DIRT));
 
         LOGGER.info(Config.magicNumberIntroduction + Config.magicNumber);
 
         Config.items.forEach((item) -> LOGGER.info("ITEM >> {}", item.toString()));
+
+        event.enqueueWork(() -> {
+            try {
+                // Fuerza la extracción y carga de las nativas de JavaCPP/FFmpeg
+                org.bytedeco.javacpp.Loader.load(org.bytedeco.ffmpeg.global.avutil.class);
+                System.out.println("JavaReforged: FFmpeg cargado correctamente.");
+            } catch (Throwable t) {
+                System.err.println("JavaReforged: Error cargando librerías nativas. El juego NO cerrará pero el mod fallará.");
+                t.printStackTrace();
+            }
+        });
     }
 
     private void addCreative(BuildCreativeModeTabContentsEvent event) {

@@ -14,7 +14,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 
-// Implementamos ContainerEventHandler para que Minecraft maneje los clics y el foco de los hijos automáticamente
 public abstract class UILayout implements Renderable, ContainerEventHandler, NarratableEntry {
 
     protected final Minecraft minecraft;
@@ -24,11 +23,10 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
 
     protected final List<AbstractWidget> widgets = new ArrayList<>();
 
-    // Variables necesarias para ContainerEventHandler
     private GuiEventListener focused;
     private boolean isDragging;
     private boolean isFocused;
-    protected int animationDuration = 350; // Duración por defecto (ms)
+    protected int animationDuration = 350;
 
     public UILayout() {
         this.minecraft = Minecraft.getInstance();
@@ -54,7 +52,6 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
     public void tick() {}
     public void onClose() {}
 
-
     public void startExit(Runnable onFinished) {
         onFinished.run();
     }
@@ -72,7 +69,6 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
     }
 
     // --- Métodos de ContainerEventHandler ---
-    // Esto conecta tus widgets con el sistema de eventos de Minecraft
 
     @Override
     public List<? extends GuiEventListener> children() {
@@ -81,7 +77,16 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
 
     @Override
     public void setFocused(@Nullable GuiEventListener focused) {
+        // FIX: Asegurar que el widget anteriormente enfocado pierda el foco
+        if (this.focused != null && this.focused != focused) {
+            this.focused.setFocused(false);
+        }
         this.focused = focused;
+        
+        // Si asignamos un nuevo foco, nos aseguramos de que sepa que lo tiene
+        if (this.focused != null) {
+            this.focused.setFocused(true);
+        }
     }
 
     @Override
@@ -100,7 +105,7 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
         this.isDragging = dragging;
     }
 
-    // --- Métodos de GuiEventListener (El foco del propio Layout) ---
+    // --- Métodos de GuiEventListener ---
 
     @Override
     public void setFocused(boolean focused) {
@@ -121,7 +126,6 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
 
     @Override
     public void updateNarration(NarrationElementOutput output) {
-        // Opcional: implementar si usas narrador
     }
 
     public void onOpen() {

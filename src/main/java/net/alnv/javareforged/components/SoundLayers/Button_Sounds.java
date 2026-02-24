@@ -1,7 +1,8 @@
 package net.alnv.javareforged.components.SoundLayers;
 
 import net.alnv.javareforged.registry.ModSounds;
-import net.alnv.reforgedapi.API.render.IWidgetSoundHandler;
+import net.alnv.reforgedapi.API.components.interfaces.ISliderSoundHandler;
+import net.alnv.reforgedapi.API.components.interfaces.IWidgetSoundHandler;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
@@ -15,16 +16,27 @@ public class Button_Sounds {
         switch (event) {
             case HOVER -> play(handler, ModSounds.UI_HOVER.get());
             case PRESS -> play(handler, ModSounds.UI_CLICK.get());
-            // case RELEASE -> ... (opcional)
+        }
+    };
+
+    public static final ISliderSoundHandler SLIDER_STANDARD = (handler, slider, event) -> {
+        switch (event) {
+            case HOVER -> play(handler, ModSounds.UI_HOVER.get());
+            case PRESS -> play(handler, ModSounds.UI_CLICK.get());
+            case SLIDE -> play(handler, ModSounds.UI_CHAR.get(), 0.7f, 1.2f);
         }
     };
 
     private static void play(SoundManager handler, SoundEvent sound) {
+        play(handler, sound, 1.0f, 1.0f);
+    }
+
+    private static void play(SoundManager handler, SoundEvent sound, float volume, float pitch) {
         handler.play(new SimpleSoundInstance(
                 sound.getLocation(),
                 SoundSource.MASTER,
-                1.0F, // Volumen 100%
-                1.0F, // Pitch Normal
+                volume,
+                pitch,
                 RandomSource.create(),
                 false,
                 0,

@@ -23,46 +23,60 @@ public class Button_Layer {
 
     private static final ResLoader MAIN_CARD = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/main_card.png");
     private static final ResLoader BASE_WITHE = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base.png");
-    private static final ResLoader BASE_WITHE_HOVER = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_hov.png");
-    private static final ResLoader BASE_TRANS = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_trans.png");
-    private static final ResLoader BASE_TRANS_INFO = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_trans_info.png");
-    private static final ResLoader BASE_HOVER = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_hover.png");
+    private static final ResLoader BASE_HOVER = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_hov.png");
+    private static final ResLoader TRANS_BASE = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_trans.png");
+    private static final ResLoader TRANS_BASE_INFO = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_trans_info.png");
+    private static final ResLoader TRANS_BASE_HOVER = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_hover.png");
+    
+    // Nueva textura para el Slider
+    private static final ResLoader BASE_DEF_2 = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base2.png");
+
+    // Texturas para el botón de mapa
+    private static final ResLoader MAP_BASE_UP = ResLoader.NameSpaceAndPatch(MODID, "textures/buttons/base_map_up.png");
 
 
     public void BaseTrans(float x, float y, float w, float h) {
-            Draw.image(BASE_TRANS, x, y, w, h)
+            Draw.image(TRANS_BASE, x, y, w, h)
                     .nineSlice(2) // Bordes de 6px
                     .atlasSize(5, 5) // Tamaño del atlas
                     .draw(gui);
     }
 
     public void BaseInfoTrans(float x, float y, float w, float h) {
-        Draw.image(BASE_TRANS_INFO, x, y, w, h)
+        Draw.image(TRANS_BASE_INFO, x, y, w, h)
                 .nineSlice(2) // Bordes de 6px
                 .atlasSize(5, 5) // Tamaño del atlas
                 .draw(gui);
     }
 
     public void BaseHover(float x, float y, float w, float h) {
-        Draw.image(BASE_HOVER, x, y, w, h)
+        Draw.image(TRANS_BASE_HOVER, x, y, w, h)
                 .nineSlice(1) // Bordes de 6px
                 .atlasSize(3, 3) // Tamaño del atlas
                 .draw(gui);
     }
+    
+    // Nuevo método para dibujar la base del Slider
+    public void BaseDef2(float x, float y, float w, float h) {
+        Draw.image(BASE_DEF_2, x, y, w, h)
+                .nineSlice(1) // Borde de 1px (según tu descripción)
+                .atlasSize(3, 3) // Tamaño 3x3
+                .draw(gui);
+    }
 
     public void DefaulButton(float x, float y, float w, float h) {
-
-        if (widget.isHoveredOrFocused()) {
-            Draw.image(BASE_WITHE_HOVER, x, y, w, h)
-                    .nineSlice(3) // Bordes de 6px
-                    .atlasSize(7, 7) // Tamaño del atlas
-                    .draw(gui);
-        } else {
             Draw.image(BASE_WITHE, x, y, w, h)
-                    .nineSlice(2) // Bordes de 6px
+                    .nineSlice(3, 3, 3, 3, Draw.CenterMode.STRETCH) // Bordes de 6px
                     .atlasSize(5, 5) // Tamaño del atlas
                     .draw(gui);
+
+        if (widget.isHoveredOrFocused()) {
+            Draw.image(BASE_HOVER, x- 1, y-1, w+2, h+2)
+                    .nineSlice(4, 4, 4, 4, Draw.CenterMode.STRETCH) // Bordes de 6px
+                    .atlasSize(7, 7) // Tamaño del atlas
+                    .draw(gui);
         }
+
     }
 
     public void DefaulIcon(ResLoader img, float x, float y, float w, float h) {
@@ -97,5 +111,32 @@ public class Button_Layer {
                 .scale(size)
                 .shadow(false)
                 .draw(gui);
+    }
+
+    public void MapButton(float x, float y, float w, float h) {
+        float hUp = h * 0.60f;  // El 60% para la imagen de arriba
+        float hDown = h * 0.40f; // El 40% para la base de abajo
+
+        // 1. Parte de ARRIBA (60%) - MAP_BASE_UP
+        Draw.image(MAP_BASE_UP, x, y, w, hUp)
+                .nineSlice(2, 1, 2, 2) // Solo redondeamos esquinas superiores e laterales
+                .uvSize(5, 4)
+                .atlasSize(5,5)
+                .draw(gui);
+
+        // 2. Parte de ABAJO (40%) - BASE_WHITE (o la que uses de fondo)
+        // El 'y' de esta parte empieza donde termina 'hUp'
+        Draw.image(BASE_WITHE, x, y + hUp, w, hDown)
+                .nineSlice(0, 2, 2, 2) // Solo redondeamos esquinas inferiores y laterales
+                .uvSize(5, 3)
+                .uvCord(0, 2)
+                .atlasSize(5,5)
+                .draw(gui);
+
+        // 3. HOVER - Efecto exterior
+        if (widget.isHoveredOrFocused()) {
+            // Usamos un pequeño offset (-1) para que el borde del hover "envuelva" al botón
+            Draw.image(BASE_HOVER, x - 1, y - 1, w + 2, h + 2).nineSlice(4).atlasSize(7, 7).draw(gui);
+        }
     }
 }

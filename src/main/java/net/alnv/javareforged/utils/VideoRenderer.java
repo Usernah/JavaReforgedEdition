@@ -39,6 +39,21 @@ public class VideoRenderer {
     private int videoHeight;
     private File videoFile;
 
+    // Bloque estático para forzar la carga de las clases de FFmpeg
+    static {
+        try {
+            // Esto fuerza al ClassLoader a cargar las clases y sus dependencias nativas
+            Class.forName("org.bytedeco.ffmpeg.global.avutil");
+            Class.forName("org.bytedeco.ffmpeg.global.avcodec");
+            Class.forName("org.bytedeco.ffmpeg.global.avformat");
+            Class.forName("org.bytedeco.ffmpeg.global.swscale");
+            FFmpegFrameGrabber.tryLoad();
+        } catch (Throwable t) {
+            System.err.println("Error fatal al precargar las librerías nativas de FFmpeg.");
+            t.printStackTrace();
+        }
+    }
+
 
     public VideoRenderer(String resourcePath) {
         // Nombre único para evitar colisiones en el TextureManager
@@ -96,53 +111,71 @@ public class VideoRenderer {
         return null;
     }
 
-        private void initGrabber() {
-        try (FFmpegFrameGrabber grabber = new FFmpegFrameGrabber(videoFile)) {
-            grabber.setPixelFormat(org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_RGBA);
-            grabber.start();
+    private void initGrabber() {
+        try {
+            // El grabber se manejará manualmente para tener control sobre stop() en el catch
+            FFmpegFrameGrabber grabber = new FFmpegFrameGrabber(videoFile);
+            try {
+                grabber.setPixelFormat(org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_RGBA);
+                grabber.start();
 
-            this.videoWidth = grabber.getImageWidth();
-            this.videoHeight = grabber.getImageHeight();
+                this.videoWidth = grabber.getImageWidth();
+                this.videoHeight = grabber.getImageHeight();
 
-            double frameRate = grabber.getFrameRate() > 0 ? grabber.getFrameRate() : 30;
+                double frameRate = grabber.getFrameRate() > 0 ? grabber.getFrameRate() : 30;
 
-            while (isRunning.get()) {
-                long startTime = System.currentTimeMillis();
-                Frame frame = grabber.grabImage();
+                while (isRunning.get()) {
+                    long startTime = System.currentTimeMillis();
+                    Frame frame = grabber.grabImage();
 
-                if (frame == null) {
-                    grabber.setTimestamp(0);
-                    continue;
-                }
-
-                if (frame.image != null && frame.image.length > 0) {
-                    java.nio.ByteBuffer buffer = (java.nio.ByteBuffer) frame.image[0];
-                    buffer.rewind();
-
-                    NativeImage img = new NativeImage(videoWidth, videoHeight, false);
-                    // Copia directa de memoria (Más rápido que el loop for)
-                    // Si prefieres tu loop for, ponlo aquí, pero img.setPixelRGBA es lento.
-                    for (int y = 0; y < videoHeight; y++) {
-                        for (int x = 0; x < videoWidth; x++) {
-                            int r = buffer.get() & 0xFF;
-                            int g = buffer.get() & 0xFF;
-                            int b = buffer.get() & 0xFF;
-                            int a = buffer.get() & 0xFF;
-                            img.setPixelRGBA(x, y, (a << 24) | (b << 16) | (g << 8) | r);
-                        }
+                    if (frame == null) {
+                        grabber.setTimestamp(0);
+                        continue;
                     }
 
-                    NativeImage old = frameToUpload.getAndSet(img);
-                    if (old != null) old.close();
-                }
+                    if (frame.image != null && frame.image.length > 0) {
+                        java.nio.ByteBuffer buffer = (java.nio.ByteBuffer) frame.image[0];
+                        buffer.rewind();
 
-                long delay = (long) (1000 / frameRate);
-                long diff = System.currentTimeMillis() - startTime;
-                if (delay > diff) Thread.sleep(delay - diff);
+                        NativeImage img = new NativeImage(videoWidth, videoHeight, false);
+                        // Copia directa de memoria (Más rápido que el loop for)
+                        // Si prefieres tu loop for, ponlo aquí, pero img.setPixelRGBA es lento.
+                        for (int y = 0; y < videoHeight; y++) {
+                            for (int x = 0; x < videoWidth; x++) {
+                                int r = buffer.get() & 0xFF;
+                                int g = buffer.get() & 0xFF;
+                                int b = buffer.get() & 0xFF;
+                                int a = buffer.get() & 0xFF;
+                                img.setPixelRGBA(x, y, (a << 24) | (b << 16) | (g << 8) | r);
+                            }
+                        }
+
+                        NativeImage old = frameToUpload.getAndSet(img);
+                        if (old != null) old.close();
+                    }
+
+                    long delay = (long) (1000 / frameRate);
+                    long diff = System.currentTimeMillis() - startTime;
+                    if (delay > diff) Thread.sleep(delay - diff);
+                }
+                grabber.stop();
+            } catch (Exception e) {
+                System.err.println("Error durante el procesamiento del video. Deteniendo el grabber.");
+                e.printStackTrace();
+                if (grabber != null) {
+                    try {
+                        grabber.stop();
+                    } catch (Exception ex) {
+                        System.err.println("Error al intentar detener el grabber después de una excepción.");
+                        ex.printStackTrace();
+                    }
+                }
             }
-            grabber.stop();
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (Throwable t) {
+            // Este es el catch importante. Capturará errores de enlace (UnsatisfiedLinkError)
+            System.err.println("¡¡¡ERROR GRAVE!!! No se pudo inicializar FFmpegFrameGrabber.");
+            System.err.println("Esto usualmente significa que las librerías nativas (.dll, .so) no se encontraron o no son compatibles.");
+            t.printStackTrace();
         }
     }
 

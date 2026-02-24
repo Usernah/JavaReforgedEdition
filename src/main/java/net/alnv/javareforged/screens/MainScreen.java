@@ -1,6 +1,7 @@
 package net.alnv.javareforged.screens;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.alnv.javareforged.components.ScreenDebug;
 import net.alnv.javareforged.layouts.HomeLayout;
 import net.alnv.javareforged.ui.TransitionType;
 import net.alnv.javareforged.ui.UILayout;
@@ -22,10 +23,9 @@ public class MainScreen extends Screen {
     private int transitionDuration;
     private boolean initialized = false;
 
-    public MainScreen(String title) {
-        super(Component.nullToEmpty(title));
-        // Layout inicial
-        this.currentLayout = new HomeLayout();
+    public MainScreen(UILayout layout) {
+        super(Component.empty());
+        this.currentLayout = layout; // El layout ahora lo decide quien crea la Screen
     }
 
     @Override
@@ -43,6 +43,7 @@ public class MainScreen extends Screen {
         if (this.activeOverlay != null) {
             this.activeOverlay.init(this, this.width, this.height);
         }
+        ScreenDebug.logResolution();
     }
 
 

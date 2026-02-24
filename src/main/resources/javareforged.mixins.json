@@ -4,11 +4,14 @@
   "package": "net.alnv.javareforged.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "WindowMixin",
+    "MixinChannel",
+    "MixinMinecraft",
+    "MixinMusicManager",
+    "MixinSoundEngine",
+    "MixinSoundManager"
   ],
   "client": [
-    "MixinLoadingOverlay",
-    "MixinNeoForgeOverlay",
-    "WindowMixin"
   ],
   "injectors": {
     "defaultRequire": 1
