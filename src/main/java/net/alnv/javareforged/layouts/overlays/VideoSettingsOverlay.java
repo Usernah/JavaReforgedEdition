@@ -1,15 +1,22 @@
 package net.alnv.javareforged.layouts.overlays;
 
-import net.alnv.javareforged.components.RenderLayers.Button_Renders;
-import net.alnv.javareforged.components.UIComponents;
+import net.alnv.javareforged.client.components.RenderLayers.Button_Renders;
+import net.alnv.javareforged.client.components.UIComponents;
+import net.alnv.javareforged.ui.UILayout;
 import net.alnv.javareforged.ui.templates.ThreeColumnOverlay;
-import net.alnv.reforgedapi.API.components.widgets.ContainerWidget;
-import net.alnv.reforgedapi.API.components.widgets.JavaBaseWidget;
-import net.alnv.reforgedapi.API.components.widgets.Slider;
+import net.alnv.javareforged.API.components.widgets.ContainerWidget;
+import net.alnv.javareforged.API.components.widgets.JavaBaseWidget;
+import net.alnv.javareforged.API.components.widgets.Slider;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import org.jetbrains.annotations.Nullable;
 
 public class VideoSettingsOverlay extends ThreeColumnOverlay {
+
+    // 🎬 CONSTRUCTOR
+    public VideoSettingsOverlay(@Nullable UILayout parentLayout) {
+        super(parentLayout);
+    }
 
     @Override
     protected Component getTitle() {
@@ -19,11 +26,11 @@ public class VideoSettingsOverlay extends ThreeColumnOverlay {
     @Override
     protected void populateLeftColumn(ContainerWidget container) {
         int currentFov = (int) Minecraft.getInstance().options.fov().get().doubleValue();
-        
+
         Slider<Integer> fovSlider = UIComponents.createSlider("Campo de Vision", 30, 110, 1, newVal -> {
             Minecraft.getInstance().options.fov().set( newVal);
         });
-        
+
         fovSlider.setValue(currentFov);
 
         fovSlider.setRenderer((gui, widget, mx, my, pt) -> {
@@ -36,7 +43,7 @@ public class VideoSettingsOverlay extends ThreeColumnOverlay {
             } else {
                 valueText = String.valueOf(val);
             }
-            
+
             Button_Renders.RenderGenericSlider(gui, (JavaBaseWidget) widget, "Campo de Vision", valueText);
         });
 
@@ -49,11 +56,5 @@ public class VideoSettingsOverlay extends ThreeColumnOverlay {
 
     @Override
     protected void populateRightColumn(ContainerWidget container) {
-    }
-
-    @Override
-    protected void onCloseOverlay() {
-        // Volver a Configuración sin fade de fondo
-        screen.showOverlay(new ConfigurationOverlay().setDisableBackgroundFade(true)).fade(250).start();
     }
 }

@@ -1,8 +1,9 @@
 package net.alnv.javareforged.screens;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.alnv.javareforged.components.ScreenDebug;
-import net.alnv.javareforged.layouts.HomeLayout;
+import net.alnv.javareforged.client.loading.LoadingOverlayReady;
+import net.alnv.javareforged.client.components.ScreenDebug;
+import net.alnv.javareforged.mixin.MinecraftAccessor;
 import net.alnv.javareforged.ui.TransitionType;
 import net.alnv.javareforged.ui.UILayout;
 import net.alnv.javareforged.ui.UIOverlay;
@@ -13,7 +14,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
-public class MainScreen extends Screen {
+public class MainScreen extends Screen implements LoadingOverlayReady {
 
     private UILayout currentLayout;
     private UIOverlay activeOverlay; // Nueva ranura para ventanas flotantes
@@ -188,6 +189,7 @@ public class MainScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (isClientTeardownInProgress()) return true;
         if (activeOverlay != null) return activeOverlay.keyPressed(keyCode, scanCode, modifiers);
 
         if (nextLayout == null && currentLayout != null) {
@@ -208,6 +210,9 @@ public class MainScreen extends Screen {
 
     @Override
     public void onClose() {
+        // Durante disconnect(), Minecraft prohíbe volver a GUI in-game (setScreen(null)).
+        // Si dejamos pasar super.onClose() aquí, puede lanzar IllegalStateException.
+        if (isClientTeardownInProgress()) return;
         if (activeOverlay != null) activeOverlay.onClose();
         if (currentLayout != null) currentLayout.onClose();
         super.onClose();
@@ -308,5 +313,15 @@ public class MainScreen extends Screen {
                 overlay.onOpen();
             }
         }
+    }
+
+    private boolean isClientTeardownInProgress() {
+        return this.minecraft instanceof MinecraftAccessor accessor
+                && accessor.javareforged$isClientLevelTeardownInProgress();
+    }
+
+    @Override
+    public boolean isReadyForLoadingOverlayFade() {
+        return !(this.currentLayout instanceof LoadingOverlayReady ready) || ready.isReadyForLoadingOverlayFade();
     }
 }

@@ -1,0 +1,59 @@
+package net.alnv.javareforged.LocalPLayerAPI.split;
+
+public enum ViewportLayout {
+    SINGLE(1, "single"),
+    TWO_VERTICAL(2, "two_vertical"),
+    TWO_HORIZONTAL(2, "two_horizontal"),
+    FOUR_GRID(4, "four_grid");
+
+    private final int slots;
+    private final String id;
+
+    ViewportLayout(int slots, String id) {
+        this.slots = slots;
+        this.id = id;
+    }
+
+    public int slots() {
+        return this.slots;
+    }
+
+    public String id() {
+        return this.id;
+    }
+
+    public static ViewportLayout forContextCount(int contextCount) {
+        return switch (Math.max(1, contextCount)) {
+            case 1 -> SINGLE;
+            case 2 -> TWO_VERTICAL;
+            default -> FOUR_GRID;
+        };
+    }
+
+    public Viewport viewportFor(int index, int width, int height) {
+        return switch (this) {
+            case SINGLE -> index == 0 ? Viewport.full(width, height) : new Viewport(0, 0, 0, 0);
+            case TWO_VERTICAL -> switch (index) {
+                case 0 -> new Viewport(0, 0, width / 2, height);
+                case 1 -> new Viewport(width / 2, 0, width - (width / 2), height);
+                default -> new Viewport(0, 0, 0, 0);
+            };
+            case TWO_HORIZONTAL -> switch (index) {
+                case 0 -> new Viewport(0, 0, width, height / 2);
+                case 1 -> new Viewport(0, height / 2, width, height - (height / 2));
+                default -> new Viewport(0, 0, 0, 0);
+            };
+            case FOUR_GRID -> {
+                int halfWidth = width / 2;
+                int halfHeight = height / 2;
+                yield switch (index) {
+                    case 0 -> new Viewport(0, 0, halfWidth, halfHeight);
+                    case 1 -> new Viewport(halfWidth, 0, width - halfWidth, halfHeight);
+                    case 2 -> new Viewport(0, halfHeight, halfWidth, height - halfHeight);
+                    case 3 -> new Viewport(halfWidth, halfHeight, width - halfWidth, height - halfHeight);
+                    default -> new Viewport(0, 0, 0, 0);
+                };
+            }
+        };
+    }
+}

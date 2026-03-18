@@ -14,18 +14,4 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '0.8.0'
 }
 
-def apiProjectDir = file('../GenX API 1.21 NeoForge')
-if (apiProjectDir.exists()) {
-    println "-> Modo Desarrollo: Proyecto 'genx_api' encontrado. Enlazando código fuente."
-    includeBuild apiProjectDir
-} else {
-    println "-> Modo Producción: Proyecto 'genx_api' no encontrado. Se usará el JAR."
-}
-
-def loadingOverlay = file('../NFML Loading Window')
-if (loadingOverlay.exists()) {
-    println "-> Modo Desarrollo: Proyecto 'genx_api' encontrado. Enlazando código fuente."
-    includeBuild loadingOverlay
-} else {
-    println "-> Modo Producción: Proyecto 'genx_api' no encontrado. Se usará el JAR."
-}
+rootProject.name = 'javareforged'

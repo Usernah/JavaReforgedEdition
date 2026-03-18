@@ -2,8 +2,8 @@ package net.alnv.javareforged.layouts;
 
 import net.alnv.javareforged.ui.TransitionType;
 import net.alnv.javareforged.ui.UILayout;
-import net.alnv.reforgedapi.API.render.Draw;
-import net.alnv.reforgedapi.API.render.Render;
+import net.alnv.javareforged.API.render.Draw;
+import net.alnv.javareforged.API.render.Render;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;

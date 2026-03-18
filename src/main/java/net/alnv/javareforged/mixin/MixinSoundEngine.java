@@ -7,6 +7,7 @@ import net.alnv.javareforged.client.sound.MusicSoundInstance;
 import java.util.*;
 
 import net.alnv.javareforged.util.MusicTransitionHandler;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.resources.sounds.TickableSoundInstance;
 import net.minecraft.client.sounds.ChannelAccess;
@@ -19,6 +20,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(SoundEngine.class)
 public abstract class MixinSoundEngine implements ISoundHandler {
@@ -28,7 +30,7 @@ public abstract class MixinSoundEngine implements ISoundHandler {
    @Shadow @Final private List<TickableSoundInstance> queuedTickableSounds;
    @Shadow private boolean loaded;
 
-   @Unique private final List<TickableSoundInstance> tickingWhilePaused = new ArrayList<>();
+   @Unique private final Set<TickableSoundInstance> tickingWhilePaused = new LinkedHashSet<>();
 
    @Shadow public abstract void stop(SoundInstance sound);
    @Shadow protected abstract float calculateVolume(SoundInstance sound);
@@ -37,19 +39,15 @@ public abstract class MixinSoundEngine implements ISoundHandler {
 
    @Inject(method = "stopAll()V", at = @At("HEAD"), cancellable = true)
    private void protectMusicOnLoad(CallbackInfo ci) {
-      // Si estamos en transición (cargando mundo), cancelamos la limpieza total
-      if (MusicTransitionHandler.isTransitioning) {
-         ci.cancel();
-         System.out.println("[SoundEngine] stopAll CANCELLED during world load.");
+      if (MusicTransitionHandler.shouldProtectWorldLoadAudio()) {
+          ci.cancel();
       }
    }
 
    @Inject(method = "reload()V", at = @At("HEAD"), cancellable = true)
    private void protectMusicOnReload(CallbackInfo ci) {
-      // Si estamos cargando el mundo (isTransitioning), prohibimos el reinicio del motor
-      if (MusicTransitionHandler.isTransitioning) {
-         ci.cancel();
-         System.out.println("[SoundEngine] RELOAD BLOCKED: Sobreviviendo a la carga inicial.");
+      if (MusicTransitionHandler.shouldProtectWorldLoadAudio()) {
+          ci.cancel();
       }
    }
 
@@ -60,54 +58,65 @@ public abstract class MixinSoundEngine implements ISoundHandler {
    // ============================================================
    @Inject(method = "play", at = @At("HEAD"), cancellable = true)
    private void onPlayInterceptor(SoundInstance sound, CallbackInfo ci) {
-      // Si ya es nuestra clase, no hacemos nada (evita bucle infinito)
       if (sound instanceof MusicSoundInstance || !this.loaded) return;
 
-      // Si el sonido es de tipo MUSIC (comandos), AMBIENT o RECORDS (discos)
       if (sound.getSource() == SoundSource.MUSIC ||
               sound.getSource() == SoundSource.AMBIENT ||
               sound.getSource() == SoundSource.RECORDS) {
-
-         ci.cancel(); // Cancelamos el sonido original
-
-         // Lo convertimos a tu clase con soporte para FADE
-         MusicSoundInstance custom = new MusicSoundInstance(sound.getLocation(), sound.getSource(), (float) ConfigSoundsLogic.fadeInTicks);
-
-         // Copiamos propiedades básicas para que no se rompa la posición
-         // (Asegúrate de que MusicSoundInstance pueda manejar esto)
+         ci.cancel();
+         MusicSoundInstance custom = new MusicSoundInstance(sound, (float) ConfigSoundsLogic.fadeInTicks);
          this.play(custom);
       }
    }
 
+   @Inject(method = "stop(Lnet/minecraft/client/resources/sounds/SoundInstance;)V", at = @At("HEAD"), cancellable = true)
+   private void fadeManagedSoundStops(SoundInstance sound, CallbackInfo ci) {
+      if (!this.loaded || !(sound instanceof MusicSoundInstance musicSound)) {
+         return;
+      }
+
+      if (ConfigSoundsLogic.fadeOutTicks <= 0 || musicSound.isStopped() || musicSound.getDirectVolume() <= 0.0F) {
+         return;
+      }
+
+      musicSound.setFadeOut((float) ConfigSoundsLogic.fadeOutTicks);
+      ci.cancel();
+   }
+
    @Inject(method = "tick(Z)V", at = @At("TAIL"))
    private void tickHook(boolean paused, CallbackInfo ci) {
-      if (paused) {
-         Iterator<TickableSoundInstance> iterator = this.tickingWhilePaused.iterator();
-         while (iterator.hasNext()) {
-            TickableSoundInstance sound = iterator.next();
-            if (!sound.canPlaySound()) {
-               this.stop(sound);
+      if (paused && !ConfigSoundsLogic.allowPausingMusic) {
+          Iterator<TickableSoundInstance> iterator = this.tickingWhilePaused.iterator();
+          while (iterator.hasNext()) {
+             TickableSoundInstance sound = iterator.next();
+             if (!sound.canPlaySound()) {
+                this.stop(sound);
                iterator.remove();
             } else {
                sound.tick();
-               if (sound.isStopped()) {
-                  this.stop(sound);
-                  iterator.remove();
-               } else {
-                  ChannelAccess.ChannelHandle handle = this.instanceToChannel.get(sound);
-                  if (handle != null) this.tickSound(sound, handle);
-               }
-            }
-         }
+                if (sound.isStopped()) {
+                   this.stop(sound);
+                   iterator.remove();
+                } else {
+                   ChannelAccess.ChannelHandle handle = this.instanceToChannel.get(sound);
+                   if (handle != null) {
+                      this.tickSound(sound, handle);
+                   } else {
+                      iterator.remove();
+                   }
+                }
+             }
+          }
       }
    }
 
    @Inject(method = "pause()V", at = @At("HEAD"), cancellable = true)
-   private void onPause(CallbackInfo ci) {
+   private void collectPausedProtectedSounds(CallbackInfo ci) {
       if (!ConfigSoundsLogic.allowPausingMusic) {
          ci.cancel();
+         this.tickingWhilePaused.clear();
          for (Map.Entry<SoundInstance, ChannelAccess.ChannelHandle> entry : this.instanceToChannel.entrySet()) {
-            if (entry.getKey() instanceof MusicSoundInstance) {
+            if (entry.getKey() instanceof MusicSoundInstance && entry.getKey() instanceof TickableSoundInstance) {
                this.tickingWhilePaused.add((TickableSoundInstance) entry.getKey());
             } else {
                entry.getValue().execute(Channel::pause);
@@ -117,7 +126,14 @@ public abstract class MixinSoundEngine implements ISoundHandler {
    }
 
    @Inject(method = "resume()V", at = @At("HEAD"))
-   private void onResume(CallbackInfo ci) { this.tickingWhilePaused.clear(); }
+   private void onResume(CallbackInfo ci) {
+      this.tickingWhilePaused.clear();
+   }
+
+   @Inject(method = "stopAll()V", at = @At("TAIL"))
+   private void clearPausedSoundsAfterStopAll(CallbackInfo ci) {
+      this.tickingWhilePaused.clear();
+   }
 
    @Unique
    private void tickSound(SoundInstance sound, ChannelAccess.ChannelHandle handle) {
@@ -147,6 +163,15 @@ public abstract class MixinSoundEngine implements ISoundHandler {
          instanceToChannel.forEach((s, h) -> {
             if (s instanceof MusicSoundInstance m) m.setFadeOut(ticks);
          });
+      }
+   }
+
+   @Inject(method = "getVolume", at = @At("HEAD"), cancellable = true)
+   private void silenceSlaveMusic(SoundSource source, CallbackInfoReturnable<Float> cir) {
+      if (Boolean.getBoolean("javareforged.silent_mode")) {
+         if (source == SoundSource.MUSIC || source == SoundSource.AMBIENT) {
+            cir.setReturnValue(0.0f);
+         }
       }
    }
 

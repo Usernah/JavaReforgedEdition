@@ -1,0 +1,26 @@
+{
+    "targets": [
+        "swap_a",
+        "swap_b"
+    ],
+    "passes": [
+        {
+            "name": "javareforged:standalone_warp",
+            "intarget": "minecraft:main",
+            "outtarget": "swap_a"
+        },
+        {
+            "name": "javareforged:standalone_chromatic_aberration",
+            "intarget": "swap_a",
+            "outtarget": "swap_b",
+            "uniforms": [
+                { "name": "ChromStrength", "values": [ 0.005 ] }
+            ]
+        },
+        {
+            "name": "blit",
+            "intarget": "swap_b",
+            "outtarget": "minecraft:main"
+        }
+    ]
+}

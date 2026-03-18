@@ -5,7 +5,10 @@ import com.mojang.logging.LogUtils;
 //import net.alnv.minigames.handlers.EditorAreaSelectionHandler;
 //import net.alnv.minigames.render.MapAreaRenderer;
 
+import net.alnv.javareforged.API.render.Draw;
+import net.alnv.javareforged.playerdata.PlayerProfileDataManager;
 import net.alnv.javareforged.registry.ModSounds;
+import net.alnv.javareforged.scripts.ScriptManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -75,6 +78,7 @@ public class Javareforged {
         ITEMS.register(modEventBus);
         // Register the Deferred Register to the mod event bus so tabs get registered
         CREATIVE_MODE_TABS.register(modEventBus);
+        PlayerProfileDataManager.ATTACHMENTS.register(modEventBus);
 
         // Register ourselves for server and other game events we are interested in.
         NeoForge.EVENT_BUS.register(this);

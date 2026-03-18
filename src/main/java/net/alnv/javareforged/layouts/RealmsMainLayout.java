@@ -1,14 +1,14 @@
 package net.alnv.javareforged.layouts;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.alnv.javareforged.components.RenderLayers.Button_Renders;
-import net.alnv.javareforged.components.SoundLayers.Button_Sounds;
+import net.alnv.javareforged.client.components.RenderLayers.Button_Renders;
+import net.alnv.javareforged.client.components.SoundLayers.Button_Sounds;
 import net.alnv.javareforged.ui.UILayout;
-import net.alnv.reforgedapi.API.components.widgets.Button;
-import net.alnv.reforgedapi.API.components.widgets.JavaBaseWidget;
-import net.alnv.reforgedapi.API.render.Render;
-import net.alnv.reforgedapi.API.utils.ResLoader;
-import net.alnv.reforgedapi.API.utils.WidgetAnimator;
+import net.alnv.javareforged.API.components.widgets.Button;
+import net.alnv.javareforged.API.components.widgets.JavaBaseWidget;
+import net.alnv.javareforged.API.render.Render;
+import net.alnv.javareforged.API.utils.ResLoader;
+import net.alnv.javareforged.API.utils.FactorCalculator;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 
@@ -57,7 +57,7 @@ public class RealmsMainLayout extends UILayout {
         Render.Fill(gui, 0, 0, width, height, 0xFFFF0000);
 
         // 2. Animación de opacidad para el botón (Fade In/Out local)
-        float alpha = WidgetAnimator.animate(this, this.targetAlpha, 500);
+        float alpha = FactorCalculator.animate(this, this.targetAlpha, 500);
         
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha);
         for (var widget : widgets) {
@@ -71,7 +71,7 @@ public class RealmsMainLayout extends UILayout {
 
     @Override
     public void onOpen() {
-        WidgetAnimator.animate(this, 0.0f, 0);
+        FactorCalculator.animate(this, 0.0f, 0);
         this.targetAlpha = 1.0f;
     }
 

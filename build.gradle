@@ -14,25 +14,57 @@ repositories {
     mavenCentral()
     maven { url 'https://jitpack.io' }
     maven { url "https://maven.minecraftforge.net" }
-    // --- AÑADIDO: Repositorio oficial de Skiko ---
-    maven { url "https://maven.pkg.jetbrains.space/public/p/skiko/index" }
+    maven { url = "https://repo.u-team.info" }
 }
 
 base { archivesName = mod_id }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
+sourceSets {
+    earlywindow {
+        java.setSrcDirs(['src/earlywindow/java'])
+        resources.setSrcDirs(['src/earlywindow/resources'])
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += output + compileClasspath + sourceSets.main.runtimeClasspath
+    }
+    transformService {
+        java.setSrcDirs(['src/transformService/java'])
+        resources.setSrcDirs(['src/transformService/resources'])
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += output + compileClasspath
+    }
+}
+
+def earlywindowAssetIncludes = [
+        'assets/javareforged/font/minecraft_ten.ttf',
+        'assets/javareforged/textures/titles/minecraft.png',
+        'assets/javareforged/textures/titles/edition_reforged.png',
+        'assets/javareforged/textures/menus/load_icon_anim.png'
+]
+
 // --- CONFIGURACIÓN DE LIBRERÍAS ---
 configurations {
     bundleShadow
     implementation.extendsFrom bundleShadow
     runtimeOnly.extendsFrom bundleShadow
+    earlywindowImplementation.extendsFrom implementation
+    earlywindowCompileOnly.extendsFrom compileOnly
+    earlywindowRuntimeOnly.extendsFrom runtimeOnly
+    transformServiceImplementation.extendsFrom implementation
+    transformServiceCompileOnly.extendsFrom compileOnly
+    transformServiceRuntimeOnly.extendsFrom runtimeOnly
 }
 
 afterEvaluate {
     configurations.named('additionalRuntimeClasspath').configure {
         extendsFrom(configurations.bundleShadow)
     }
+}
+
+def transformServiceJar = tasks.register('transformServiceJar', Jar) {
+    archiveClassifier.set('transform')
+    from(sourceSets.transformService.output)
 }
 
 neoForge {
@@ -43,6 +75,8 @@ neoForge {
     }
     runs {
         configureEach {
+            taskBefore transformServiceJar
+            project.dependencies.add(getAdditionalRuntimeClasspathConfiguration().name, files(transformServiceJar))
             systemProperty 'forge.logging.markers', 'REGISTRIES'
             logLevel = org.slf4j.event.Level.DEBUG
         }
@@ -61,16 +95,12 @@ idea {
 }
 
 dependencies {
-    // 1. METODO ANTIGUO PARA API Y NFML
-    implementation 'net.alnv:reforgedapi:0.1.0'
-    implementation 'net.alnv:nfml_loading_window:1.0-BETA'
-
     def javacpp_ver = "1.5.10"
     def ffmpeg_ver = "6.1.1-${javacpp_ver}"
     def javafx_ver = "21"
-    def skiko_ver = "0.8.4" // Definimos la versión de Skiko
+    def graal_ver = "23.0.1" // Versión estable para Java 21
 
-    // 2. VIDEO Y FFmpeg
+    // VIDEO Y FFmpeg
     [
             "org.bytedeco:javacpp:${javacpp_ver}",
             "org.bytedeco:ffmpeg:${ffmpeg_ver}",
@@ -82,18 +112,29 @@ dependencies {
         implementation dep
     }
 
-    // --- 3. AÑADIDO: SKIKO (SKIA PARA JAVA) ---
-    // Lo iteramos igual que FFmpeg para que Shadow lo empaquete con las DLLs
+    // 🧠 GRAAL JS (NUEVO CEREBRO JAVASCRIPT)
     [
-            "org.jetbrains.skiko:skiko-awt:${skiko_ver}",
-            "org.jetbrains.skiko:skiko-awt-runtime-windows-x64:${skiko_ver}",
-            "org.jetbrains.skiko:skiko-awt-runtime-linux-x64:${skiko_ver}",
-            "org.jetbrains.skiko:skiko-awt-runtime-macos-x64:${skiko_ver}",
-            "org.jetbrains.skiko:skiko-awt-runtime-macos-arm64:${skiko_ver}"
+            "org.graalvm.js:js:${graal_ver}",
+            "org.graalvm.js:js-scriptengine:${graal_ver}"
     ].each { dep ->
         bundleShadow dep
         implementation dep
     }
+
+    dependencies {
+        // ... tus otras cosas (FFmpeg, Graal, etc)
+
+        // El motor principal cambió de la serie 2.x a la 3.x
+        bundleShadow "net.hycrafthd:minecraft_authenticator:3.0.5"
+        implementation "net.hycrafthd:minecraft_authenticator:3.0.5"
+
+        // El receptor web cambió de 1.x a la serie 2.x
+        bundleShadow "net.hycrafthd:simple_minecraft_authenticator:2.2.3"
+        implementation "net.hycrafthd:simple_minecraft_authenticator:2.2.3"
+
+        // ... lo demás
+    }
+
 
     // SDL Local
     implementation files('libs/controllable-sdl-2.32.10-1.1.0.jar')
@@ -120,16 +161,36 @@ shadowJar {
 
     exclude('META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA')
     exclude 'net/neoforged/**'
-    mergeServiceFiles()
+    mergeServiceFiles() // Importante para que GraalJS encuentre sus servicios de ejecución
 }
 
-tasks.assemble.dependsOn tasks.shadowJar
+def earlywindowJar = tasks.register('earlywindowJar', Jar) {
+    archiveClassifier.set('earlywindow')
+    from(sourceSets.earlywindow.output)
+}
+
+tasks.named('processEarlywindowResources', ProcessResources).configure {
+    from('src/main/resources') {
+        include earlywindowAssetIncludes
+    }
+}
+
+def prepareEarlywindowRunJar = tasks.register('prepareEarlywindowRunJar', Delete) {
+    delete(layout.projectDirectory.file("run/mods/${mod_id}-${mod_version}-earlywindow.jar"))
+}
+
+tasks.configureEach { task ->
+    if (task.name.startsWith('run') && task.name.toLowerCase().contains('client')) {
+        task.dependsOn(prepareEarlywindowRunJar)
+    }
+}
+
+tasks.assemble.dependsOn tasks.shadowJar, earlywindowJar, transformServiceJar
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
-// --- METADATOS ---
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
     var replaceProperties = [minecraft_version      : minecraft_version,
                              minecraft_version_range: minecraft_version_range,
@@ -153,4 +214,12 @@ neoForge.ideSyncTask generateModMetadata
 
 tasks.named('jar') {
     finalizedBy('shadowJar')
+}
+
+tasks.named('classes') {
+    dependsOn transformServiceJar
+}
+
+tasks.named('classes') {
+    dependsOn transformServiceJar
 }

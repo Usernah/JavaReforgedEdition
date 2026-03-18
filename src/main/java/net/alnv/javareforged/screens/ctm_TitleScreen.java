@@ -1,35 +1,7 @@
 package net.alnv.javareforged.screens;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import net.alnv.javareforged.utils.VideoRenderer;
-import net.alnv.reforgedapi.API.components.widgets.*;
-import net.alnv.reforgedapi.API.render.Draw;
-import net.alnv.reforgedapi.API.render.Render;
-import net.alnv.reforgedapi.API.utils.PostEffectBuilder.PostEffectBuilder;
-import net.alnv.reforgedapi.API.utils.ResLoader;
-import net.alnv.javareforged.components.WidgetStyleRenderer;
-import net.alnv.javareforged.components.WidgetsLayersSamples;
-import net.alnv.reforgedapi.API.utils.EffectManager;
 //import net.alnv.minigames.game.GameState;
-import net.alnv.reforgedapi.API.utils.AsyncUtils;
-import net.alnv.javareforged.components.WidgetsLayersSamples.BackgroundColor;
-import net.minecraft.Util;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Renderable;
-import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.packs.resources.Resource;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.util.Optional;
-import java.util.concurrent.TimeUnit;
-
-import static net.alnv.javareforged.Javareforged.MODID;
-import static net.alnv.javareforged.components.WidgetsLayersSamples.BTN_BACKGROUND;
 
 public class ctm_TitleScreen extends BaseScreen {
 

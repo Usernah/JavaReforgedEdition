@@ -1,0 +1,1318 @@
+package net.alnv.javareforged.LocalPLayerAPI.context;
+
+import com.mojang.logging.LogUtils;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import javax.annotation.Nullable;
+import net.alnv.javareforged.LocalPLayerAPI.screen.SplitPrimaryPauseScreen;
+import net.alnv.javareforged.LocalPLayerAPI.screen.SplitSecondaryPauseScreen;
+import net.alnv.javareforged.LocalPLayerAPI.split.ClientContextFlags;
+import net.alnv.javareforged.LocalPLayerAPI.split.SplitScreenKeys;
+import net.alnv.javareforged.LocalPLayerAPI.split.Viewport;
+import net.alnv.javareforged.LocalPLayerAPI.split.ViewportLayout;
+import net.alnv.javareforged.LocalPLayerAPI.split.ViewportRenderContext;
+import net.minecraft.client.Camera;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.components.toasts.ToastComponent;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.particle.ParticleEngine;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.ItemInHandRenderer;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.RenderBuffers;
+import net.minecraft.network.Connection;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.util.profiling.InactiveProfiler;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.HitResult;
+import org.slf4j.Logger;
+
+public final class ClientHostRuntime {
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final int MAX_SECONDARY_CONTEXTS = 3;
+    private static final Executor DIRECT_EXECUTOR = Runnable::run;
+    private final ClientContextManager clientContextManager = new ClientContextManager();
+    private final Map<Integer, ClientContextSession> sessionsByContextId = new LinkedHashMap<>();
+    private final Map<Connection, Integer> contextIdsByConnection = new LinkedHashMap<>();
+    private final ClientSessionRunner sessionRunner;
+    @Nullable
+    private ViewportLayout manualViewportLayout;
+    private boolean strictPlayerOwnership;
+    private boolean strictRenderOwnership;
+    @Nullable
+    private Integer appliedPresentationContextId;
+    @Nullable
+    private String lastReportedDrift;
+    private boolean lastWorldMouseGrabbed;
+    private double lastWorldAccumulatedDX;
+    private double lastWorldAccumulatedDY;
+    @Nullable
+    private String lastWorldMousePlayerRotation;
+    @Nullable
+    private String lastWorldMouseCameraRotation;
+    @Nullable
+    private String lastWorldMouseScreen;
+    private boolean lastWorldMouseIgnoreFirstMove;
+    private boolean lastWorldMouseWindowActive;
+    private double lastNonZeroWorldAccumulatedDX;
+    private double lastNonZeroWorldAccumulatedDY;
+    @Nullable
+    private String lastNonZeroWorldMousePlayerRotationBefore;
+    @Nullable
+    private String lastNonZeroWorldMousePlayerRotationAfter;
+    @Nullable
+    private String lastNonZeroWorldMouseCameraRotationBefore;
+    @Nullable
+    private String lastNonZeroWorldMouseCameraRotationAfter;
+
+    public ClientHostRuntime() {
+        this.strictPlayerOwnership = true;
+        this.strictRenderOwnership = true;
+        this.sessionRunner = new ClientSessionRunner(this);
+        this.sessionsByContextId.put(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null));
+    }
+
+    public ClientContextManager contextManager() {
+        return this.clientContextManager;
+    }
+
+    public ClientContext primaryContext() {
+        return this.clientContextManager.getOrCreateContext(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+    }
+
+    @Nullable
+    public ClientPacketListener primaryPacketListener() {
+        LocalPlayer primaryPlayer = this.primaryContext().player();
+        return primaryPlayer != null ? primaryPlayer.connection : null;
+    }
+
+    @Nullable
+    public Connection primaryConnection() {
+        ClientPacketListener primaryPacketListener = this.primaryPacketListener();
+        return primaryPacketListener != null ? primaryPacketListener.getConnection() : null;
+    }
+
+    public ClientContext activeContext() {
+        return this.clientContextManager.getOrCreateContext(this.runtimeContextId());
+    }
+
+    @Nullable
+    public Integer appliedPresentationContextId() {
+        return this.appliedPresentationContextId;
+    }
+
+    @Nullable
+    public ClientContextSession sessionForContext(int clientContextId) {
+        return this.sessionsByContextId.get(clientContextId);
+    }
+
+    public ClientContextSession primarySession() {
+        return this.sessionsByContextId.computeIfAbsent(
+            ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID,
+            id -> new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null)
+        );
+    }
+
+    @Nullable
+    public ClientContextSession createSecondaryContextFromPrimary(Minecraft minecraft) {
+        LocalPlayer primaryPlayer = this.primaryContext().player();
+        if (primaryPlayer == null || minecraft.getSingleplayerServer() == null) {
+            return null;
+        }
+
+        int secondaryCount = 0;
+        for (ClientContextSession session : this.sessionsByContextId.values()) {
+            if (session.isSecondary()) {
+                secondaryCount++;
+            }
+        }
+        if (secondaryCount >= MAX_SECONDARY_CONTEXTS) {
+            return null;
+        }
+
+        int clientContextId = this.nextSecondaryContextId();
+        ClientContextSession session = new ClientContextSession(clientContextId, ClientContextSession.profileFor(primaryPlayer, clientContextId + 1));
+        this.sessionsByContextId.put(clientContextId, session);
+        this.clientContextManager.getOrCreateContext(clientContextId);
+        this.ensureRenderStateForContext(minecraft, clientContextId);
+        session.ensureConnected(minecraft, this);
+        LOGGER.info("TSW runtime created secondary client context {} for {}", clientContextId, primaryPlayer.getGameProfile().getName());
+        return session;
+    }
+
+    public boolean activateContext(Minecraft minecraft, int clientContextId) {
+        if (clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && !this.sessionsByContextId.containsKey(clientContextId)) {
+            return false;
+        }
+
+        this.clientContextManager.setActiveClientContextId(clientContextId);
+        this.ensureRenderStateForContext(minecraft, clientContextId);
+        if (this.presentContextCount() <= 1) {
+            this.activatePresentationContext(minecraft, clientContextId);
+        } else {
+            this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        }
+        this.syncMouseForControlledContext(minecraft);
+        LOGGER.info("TSW runtime activated client context {}", clientContextId);
+        return true;
+    }
+
+    public void shutdownSecondaryContexts(Minecraft minecraft) {
+        this.resetToPrimary();
+        this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+    }
+
+    public boolean isSplitActive() {
+        for (ClientContextSession session : this.sessionsByContextId.values()) {
+            if (session.isSecondary()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean isControllingContext(int clientContextId) {
+        return this.clientContextManager.getActiveClientContextId() == clientContextId;
+    }
+
+    public int controlledContextId() {
+        return this.clientContextManager.getActiveClientContextId();
+    }
+
+    public ViewportLayout layout() {
+        if (this.manualViewportLayout != null) {
+            return this.manualViewportLayout;
+        }
+        return ViewportLayout.forContextCount(this.presentContextCount());
+    }
+
+    public List<Integer> visibleContextIds() {
+        ViewportLayout layout = this.layout();
+        List<Integer> visible = new ArrayList<>();
+        if (layout == ViewportLayout.SINGLE) {
+            int activeClientContextId = this.clientContextManager.getActiveClientContextId();
+            if (this.isVisibleContext(activeClientContextId)) {
+                visible.add(activeClientContextId);
+            } else {
+                visible.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+            }
+            ClientContextFlags.VISIBLE_CONTEXT_COUNT = visible.size();
+            return visible;
+        }
+
+        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
+            if (this.isVisibleContext(clientContextId)) {
+                visible.add(clientContextId);
+            }
+        }
+
+        if (visible.isEmpty()) {
+            visible.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        }
+
+        List<Integer> limited = visible.subList(0, Math.min(visible.size(), layout.slots()));
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = limited.size();
+        return List.copyOf(limited);
+    }
+
+    public Viewport viewportForContext(int clientContextId, int width, int height) {
+        List<Integer> visible = this.visibleContextIds();
+        for (int index = 0; index < visible.size(); index++) {
+            if (visible.get(index) == clientContextId) {
+                return this.layout().viewportFor(index, width, height);
+            }
+        }
+        return this.layout().viewportFor(0, width, height);
+    }
+
+    public boolean isContextRenderable(int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        LocalPlayer player = context.player();
+        ClientLevel level = context.level();
+        MultiPlayerGameMode gameMode = context.gameMode();
+        Entity cameraEntity = context.cameraEntity() != null ? context.cameraEntity() : player;
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        boolean connectionReady = session == null || session.isConnected();
+        return level != null
+            && player != null
+            && gameMode != null
+            && cameraEntity != null
+            && player.level() == level
+            && cameraEntity.level() == level
+            && !player.isRemoved()
+            && !cameraEntity.isRemoved()
+            && connectionReady;
+    }
+
+    public void cycleSplitPlayersAndLayout(Minecraft minecraft) {
+        if (this.sessionsByContextId.size() <= 1) {
+            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
+            if (created != null) {
+                this.manualViewportLayout = ViewportLayout.TWO_VERTICAL;
+            }
+        } else if (this.sessionsByContextId.size() == 2 && this.layout() != ViewportLayout.TWO_HORIZONTAL) {
+            this.manualViewportLayout = ViewportLayout.TWO_HORIZONTAL;
+        } else if (this.sessionsByContextId.size() == 2) {
+            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
+            if (created != null) {
+                this.manualViewportLayout = ViewportLayout.FOUR_GRID;
+            }
+        } else if (this.sessionsByContextId.size() == 3) {
+            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
+            if (created != null) {
+                this.manualViewportLayout = ViewportLayout.FOUR_GRID;
+            }
+        } else {
+            this.resetToPrimary();
+        }
+
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+        this.refreshLayoutSensitiveRenderState(minecraft);
+        if (this.presentContextCount() > 1) {
+            this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        } else {
+            this.activatePresentationContext(minecraft, this.controlledContextId());
+        }
+        LOGGER.info("TSW runtime split layout {}", this.layout().id());
+    }
+
+    public void cycleControlledContext(Minecraft minecraft) {
+        List<Integer> controllableContextIds = new ArrayList<>();
+        for (int clientContextId : this.visibleContextIds()) {
+            if (this.isContextControllable(clientContextId)) {
+                controllableContextIds.add(clientContextId);
+            }
+        }
+
+        if (controllableContextIds.isEmpty()) {
+            controllableContextIds.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        }
+
+        int activeClientContextId = this.clientContextManager.getActiveClientContextId();
+        int nextIndex = 0;
+        int activeIndex = controllableContextIds.indexOf(activeClientContextId);
+        if (activeIndex >= 0) {
+            nextIndex = (activeIndex + 1) % controllableContextIds.size();
+        }
+
+        int nextContextId = controllableContextIds.get(nextIndex);
+        this.activateContext(minecraft, nextContextId);
+        LOGGER.info("TSW runtime control focus moved to context {} ({})", nextContextId, describePlayer(this.clientContextManager.getOrCreateContext(nextContextId).player()));
+    }
+
+    public void tickManagedSessions(Minecraft minecraft) {
+        this.handleSplitToggleInput(minecraft);
+        this.handleControlCycleInput(minecraft);
+        this.sessionRunner.tickAllSessions(minecraft);
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+    }
+
+    public void bindConnection(Connection connection, int clientContextId) {
+        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        session.setConnection(connection);
+        this.contextIdsByConnection.put(connection, clientContextId);
+    }
+
+    public void unbindConnection(Connection connection) {
+        Integer clientContextId = this.contextIdsByConnection.remove(connection);
+        if (clientContextId == null) {
+            return;
+        }
+
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        if (session != null && session.connection() == connection) {
+            session.setConnection(null);
+        }
+    }
+
+    @Nullable
+    public Integer contextIdForConnection(Connection connection) {
+        Integer mappedContextId = this.contextIdsByConnection.get(connection);
+        if (mappedContextId != null) {
+            return mappedContextId;
+        }
+        ClientContextSession primarySession = this.sessionsByContextId.get(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        if (primarySession != null && primarySession.connection() == connection) {
+            return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+        }
+        return null;
+    }
+
+    @Nullable
+    public ClientContextSession sessionForConnection(Connection connection) {
+        Integer clientContextId = this.contextIdForConnection(connection);
+        return clientContextId != null ? this.sessionsByContextId.get(clientContextId) : null;
+    }
+
+    public boolean isStrictPlayerOwnership() {
+        return this.strictPlayerOwnership;
+    }
+
+    public void setStrictPlayerOwnership(boolean strictPlayerOwnership) {
+        this.strictPlayerOwnership = true;
+        LOGGER.info(
+            "TSW runtime player ownership mode set to {} for context {}",
+            "STRICT",
+            this.clientContextManager.getActiveClientContextId()
+        );
+        if (!strictPlayerOwnership) {
+            LOGGER.warn("TSW runtime host-pure mode ignores non-strict player ownership requests");
+        }
+    }
+
+    public boolean isStrictRenderOwnership() {
+        return this.strictRenderOwnership;
+    }
+
+    public void setStrictRenderOwnership(boolean strictRenderOwnership) {
+        this.strictRenderOwnership = true;
+        LOGGER.info(
+            "TSW runtime render ownership mode set to {} for context {}",
+            "STRICT",
+            this.clientContextManager.getActiveClientContextId()
+        );
+        if (!strictRenderOwnership) {
+            LOGGER.warn("TSW runtime host-pure mode ignores non-strict render ownership requests");
+        }
+    }
+
+    public void applyPlayerOwnershipToVanilla(Minecraft minecraft) {
+        minecraft.player = null;
+        minecraft.level = null;
+        minecraft.gameMode = null;
+        minecraft.cameraEntity = null;
+        minecraft.crosshairPickEntity = null;
+        minecraft.hitResult = null;
+        minecraft.screen = null;
+    }
+
+    public void applyRenderOwnershipToVanilla(Minecraft minecraft) {
+        if (!(minecraft instanceof MinecraftHostBridge hostBridge)) {
+            return;
+        }
+
+        hostBridge.tsw$setVanillaRenderState(null, null, null, null);
+    }
+
+    public void bootstrapPrimaryRenderContext(
+        Gui gui,
+        GameRenderer gameRenderer,
+        LevelRenderer levelRenderer,
+        ParticleEngine particleEngine,
+        @Nullable ToastComponent toast,
+        Camera mainCamera,
+        ItemInHandRenderer itemInHandRenderer
+    ) {
+        this.bindRenderStateToContext(
+            ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID,
+            gui,
+            gameRenderer,
+            levelRenderer,
+            particleEngine,
+            toast,
+            mainCamera,
+            itemInHandRenderer,
+            SessionPresentationState.capture(gui, gameRenderer, itemInHandRenderer, particleEngine)
+        );
+        this.appliedPresentationContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+        LOGGER.debug("TSW runtime bootstrapped primary render context {}", ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+    }
+
+    public void finalizePrimaryPresentationState(Minecraft minecraft, @Nullable ToastComponent toast) {
+        ClientRenderContext renderContext = this.primaryContext().renderContext();
+        SessionPresentationState presentationState = renderContext.presentationState();
+        if (presentationState == null) {
+            presentationState = SessionPresentationState.capture(
+                renderContext.gui(),
+                renderContext.gameRenderer(),
+                renderContext.itemInHandRenderer(),
+                renderContext.particleEngine()
+            );
+        }
+        this.bindRenderStateToContext(
+            ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID,
+            renderContext.gui(),
+            renderContext.gameRenderer(),
+            renderContext.levelRenderer(),
+            renderContext.particleEngine(),
+            toast != null ? toast : renderContext.toast(),
+            renderContext.mainCamera(),
+            renderContext.itemInHandRenderer(),
+            presentationState
+        );
+        this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+    }
+
+    public void bindRenderStateToActiveContext(@Nullable Gui gui, @Nullable GameRenderer gameRenderer, @Nullable LevelRenderer levelRenderer, @Nullable ParticleEngine particleEngine) {
+        ClientRenderContext currentRenderContext = this.clientContextManager.getOrCreateContext(this.runtimeContextId()).renderContext();
+        this.bindRenderStateToContext(
+            this.runtimeContextId(),
+            gui,
+            gameRenderer,
+            levelRenderer,
+            particleEngine,
+            currentRenderContext.toast(),
+            currentRenderContext.mainCamera(),
+            currentRenderContext.itemInHandRenderer(),
+            currentRenderContext.presentationState()
+        );
+    }
+
+    public ClientRenderContext activeRenderContext() {
+        return this.clientContextManager.getOrCreateContext(this.renderContextId()).renderContext();
+    }
+
+    public void activatePresentationContext(Minecraft minecraft, int clientContextId) {
+        this.ensureRenderStateForContext(minecraft, clientContextId);
+        if (this.appliedPresentationContextId != null && this.appliedPresentationContextId == clientContextId) {
+            return;
+        }
+
+        if (this.appliedPresentationContextId != null) {
+            this.capturePresentationState(minecraft, this.appliedPresentationContextId);
+        }
+
+        this.applyPresentationState(minecraft, clientContextId);
+    }
+
+    public void restorePresentationContext(Minecraft minecraft, @Nullable Integer clientContextId) {
+        int restoreContextId = clientContextId != null ? clientContextId : this.defaultPresentationContextId();
+        if (!this.isPresentationContextAvailable(restoreContextId)) {
+            restoreContextId = this.defaultPresentationContextId();
+        }
+        this.activatePresentationContext(minecraft, restoreContextId);
+    }
+
+    public void capturePresentationState(Minecraft minecraft, int clientContextId) {
+        this.ensureRenderStateForContext(minecraft, clientContextId);
+        ClientRenderContext renderContext = this.clientContextManager.getOrCreateContext(clientContextId).renderContext();
+        SessionPresentationState presentationState = renderContext.presentationState();
+        if (presentationState == null) {
+            presentationState = new SessionPresentationState();
+            renderContext.bindPresentationState(presentationState);
+        }
+        presentationState.captureFrom(renderContext.gui(), renderContext.gameRenderer(), renderContext.itemInHandRenderer(), renderContext.particleEngine());
+    }
+
+    public void applyPresentationState(Minecraft minecraft, int clientContextId) {
+        this.ensureRenderStateForContext(minecraft, clientContextId);
+        ClientRenderContext renderContext = this.clientContextManager.getOrCreateContext(clientContextId).renderContext();
+        SessionPresentationState presentationState = renderContext.presentationState();
+        if (presentationState != null) {
+            presentationState.applyTo(renderContext.gui(), renderContext.gameRenderer(), renderContext.itemInHandRenderer(), renderContext.particleEngine());
+        }
+        this.appliedPresentationContextId = clientContextId;
+    }
+
+    @Nullable
+    public Screen currentScreen() {
+        int clientContextId = this.runtimeContextId();
+        return this.screenForContext(clientContextId);
+    }
+
+    public void bindScreenToActiveContext(@Nullable Screen screen) {
+        Minecraft minecraft = Minecraft.getInstance();
+        int clientContextId = this.runtimeContextId();
+        if (minecraft == null) {
+            this.clientContextManager.getOrCreateContext(clientContextId).bindScreen(screen);
+            return;
+        }
+        this.bindScreenFromVanillaForContext(minecraft, clientContextId, screen);
+    }
+
+    public void tagScreenOwner(@Nullable Screen screen) {
+        int clientContextId = this.runtimeContextId();
+        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        session.screenLifecycle().tagScreenOwner(screen);
+    }
+
+    public void ensureScreenReadyForContext(Minecraft minecraft, int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        if (session != null) {
+            session.screenLifecycle().ensureScreenReady(minecraft, this, context.screen());
+        }
+    }
+
+    @Nullable
+    public Screen screenForContext(int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        return session != null ? session.screenLifecycle().currentScreen(context) : context.screen();
+    }
+
+    public void openScreenForContext(Minecraft minecraft, int clientContextId, @Nullable Screen screen) {
+        Screen previousScreen = this.screenForContext(clientContextId);
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        session.screenLifecycle().bindScreen(minecraft, this, context, screen);
+        Screen currentScreen = session.screenLifecycle().currentScreen(context);
+        this.syncMouseForControlledContext(minecraft);
+        if (!sameScreen(previousScreen, currentScreen)) {
+            LOGGER.debug("TSW runtime opened screen {} for context {}", describeScreen(currentScreen), clientContextId);
+        }
+    }
+
+    public void bindScreenFromVanillaForContext(Minecraft minecraft, int clientContextId, @Nullable Screen screen) {
+        Screen previousScreen = this.screenForContext(clientContextId);
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        session.screenLifecycle().bindScreenFromVanilla(minecraft, this, context, screen);
+        Screen currentScreen = session.screenLifecycle().currentScreen(context);
+        this.syncMouseForControlledContext(minecraft);
+        if (!sameScreen(previousScreen, currentScreen)) {
+            LOGGER.debug("TSW runtime bound vanilla screen {} to context {}", describeScreen(currentScreen), clientContextId);
+        }
+    }
+
+    public boolean openSplitPauseScreen(Minecraft minecraft, boolean pauseOnly) {
+        if (!this.isSplitActive()) {
+            return false;
+        }
+
+        if (pauseOnly) {
+            return true;
+        }
+
+        int clientContextId = this.controlledContextId();
+        if (!this.isContextControllable(clientContextId)) {
+            return false;
+        }
+
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            this.openScreenForContext(minecraft, clientContextId, new SplitPrimaryPauseScreen());
+        } else {
+            this.openScreenForContext(minecraft, clientContextId, new SplitSecondaryPauseScreen(clientContextId));
+        }
+        return true;
+    }
+
+    public boolean disconnectSecondaryContext(Minecraft minecraft, int clientContextId) {
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return false;
+        }
+
+        ClientContextExecution.replaceContext(clientContextId, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        ClientContextSession session = this.sessionsByContextId.remove(clientContextId);
+        if (session == null) {
+            return false;
+        }
+
+        if (this.appliedPresentationContextId != null && this.appliedPresentationContextId == clientContextId) {
+            this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        session.screenLifecycle().clearScreen(context);
+        session.disconnect(this);
+        context.renderContext().clear();
+        this.clearContextRuntimeState(clientContextId);
+
+        if (this.controlledContextId() == clientContextId) {
+            this.clientContextManager.setActiveClientContextId(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        }
+
+        this.recompactLayoutAfterSecondaryRemoval();
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+        this.refreshLayoutSensitiveRenderState(minecraft);
+        if (this.presentContextCount() > 1) {
+            this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        } else {
+            this.activatePresentationContext(minecraft, this.controlledContextId());
+        }
+        this.syncMouseForControlledContext(minecraft);
+        LOGGER.info("TSW runtime disconnected secondary context {}", clientContextId);
+        return true;
+    }
+
+    public void bindLevelToActiveContext(@Nullable ClientLevel level) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientLevel previousLevel = context.level();
+        context.bindLevel(level);
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft != null) {
+            this.ensureRenderStateForContext(minecraft, clientContextId);
+        }
+        ClientRenderContext renderContext = context.renderContext();
+        LevelRenderer levelRenderer = renderContext.levelRenderer();
+        if (levelRenderer != null) {
+            levelRenderer.setLevel(level);
+            levelRenderer.allChanged();
+            levelRenderer.needsUpdate();
+        }
+        if (renderContext.particleEngineState() != null) {
+            renderContext.bindParticleEngineState(renderContext.particleEngineState().withLevel(level));
+        }
+        if (this.appliedPresentationContextId != null && this.appliedPresentationContextId == clientContextId) {
+            if (minecraft != null) {
+                this.applyPresentationState(minecraft, clientContextId);
+            }
+        }
+        if (!sameLevel(previousLevel, level)) {
+            LOGGER.debug("TSW runtime bound level {} to context {}", describeLevel(level), clientContextId);
+        }
+    }
+
+    public void bindGameModeToActiveContext(@Nullable MultiPlayerGameMode gameMode) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        MultiPlayerGameMode previousGameMode = context.gameMode();
+        context.bindGameMode(gameMode);
+        if (previousGameMode != gameMode) {
+            LOGGER.debug("TSW runtime bound game mode {} to context {}", gameMode != null ? gameMode.getClass().getSimpleName() : "null", clientContextId);
+        }
+    }
+
+    public void bindPlayerToActiveContext(@Nullable LocalPlayer player) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        LocalPlayer previousPlayer = context.player();
+        context.bindPlayer(player);
+        if (!samePlayer(previousPlayer, player)) {
+            LOGGER.debug("TSW runtime bound player {} to context {}", describePlayer(player), clientContextId);
+        }
+    }
+
+    public void bindCameraEntityToActiveContext(@Nullable Entity cameraEntity) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        Entity previousCameraEntity = context.cameraEntity();
+        context.bindCameraEntity(cameraEntity);
+        if (!sameEntity(previousCameraEntity, cameraEntity)) {
+            LOGGER.debug("TSW runtime bound camera {} to context {}", describeEntity(cameraEntity), clientContextId);
+        }
+    }
+
+    public void bindCrosshairPickEntityToActiveContext(@Nullable Entity crosshairPickEntity) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        Entity previousCrosshairEntity = context.crosshairPickEntity();
+        context.bindCrosshairPickEntity(crosshairPickEntity);
+        if (!sameEntity(previousCrosshairEntity, crosshairPickEntity)) {
+            LOGGER.debug("TSW runtime bound crosshair entity {} to context {}", describeEntity(crosshairPickEntity), clientContextId);
+        }
+    }
+
+    public void bindHitResultToActiveContext(@Nullable HitResult hitResult) {
+        int clientContextId = this.runtimeContextId();
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        HitResult previousHitResult = context.hitResult();
+        context.bindHitResult(hitResult);
+        if (!sameHitResult(previousHitResult, hitResult)) {
+            LOGGER.debug("TSW runtime bound hit result {} to context {}", describeHitResult(hitResult), clientContextId);
+        }
+    }
+
+    public void clearActiveContextWorldBinding() {
+        this.activeContext().clearWorldBinding();
+        LOGGER.debug("TSW runtime cleared world binding for context {}", this.runtimeContextId());
+    }
+
+    public void logActiveContextDriftIfAny(Minecraft minecraft) {
+        String drift = this.describeActiveContextDrift(minecraft);
+        if (drift == null) {
+            this.lastReportedDrift = null;
+            return;
+        }
+        if (!drift.equals(this.lastReportedDrift)) {
+            LOGGER.warn("TSW runtime drift detected on context {}: {}", this.clientContextManager.getActiveClientContextId(), drift);
+            this.lastReportedDrift = drift;
+        }
+    }
+
+    public void captureWorldMouseState(
+        boolean mouseGrabbed,
+        boolean windowActive,
+        boolean ignoreFirstMove,
+        double accumulatedDX,
+        double accumulatedDY,
+        @Nullable Entity cameraEntity,
+        @Nullable LocalPlayer player,
+        @Nullable Screen screen
+    ) {
+        this.lastWorldMouseGrabbed = mouseGrabbed;
+        this.lastWorldMouseWindowActive = windowActive;
+        this.lastWorldMouseIgnoreFirstMove = ignoreFirstMove;
+        this.lastWorldAccumulatedDX = accumulatedDX;
+        this.lastWorldAccumulatedDY = accumulatedDY;
+        this.lastWorldMousePlayerRotation = describeRotation(player);
+        this.lastWorldMouseCameraRotation = describeRotation(cameraEntity);
+        this.lastWorldMouseScreen = describeScreen(screen);
+    }
+
+    public boolean lastWorldMouseGrabbed() {
+        return this.lastWorldMouseGrabbed;
+    }
+
+    public double lastWorldAccumulatedDX() {
+        return this.lastWorldAccumulatedDX;
+    }
+
+    public double lastWorldAccumulatedDY() {
+        return this.lastWorldAccumulatedDY;
+    }
+
+    public boolean lastWorldMouseIgnoreFirstMove() {
+        return this.lastWorldMouseIgnoreFirstMove;
+    }
+
+    public boolean lastWorldMouseWindowActive() {
+        return this.lastWorldMouseWindowActive;
+    }
+
+    @Nullable
+    public String lastWorldMousePlayerRotation() {
+        return this.lastWorldMousePlayerRotation;
+    }
+
+    @Nullable
+    public String lastWorldMouseCameraRotation() {
+        return this.lastWorldMouseCameraRotation;
+    }
+
+    @Nullable
+    public String lastWorldMouseScreen() {
+        return this.lastWorldMouseScreen;
+    }
+
+    public void captureLastNonZeroWorldTurn(
+        double accumulatedDX,
+        double accumulatedDY,
+        @Nullable String cameraRotationBefore,
+        @Nullable Entity cameraEntityAfter,
+        @Nullable String playerRotationBefore,
+        @Nullable LocalPlayer playerAfter
+    ) {
+        this.lastNonZeroWorldAccumulatedDX = accumulatedDX;
+        this.lastNonZeroWorldAccumulatedDY = accumulatedDY;
+        this.lastNonZeroWorldMousePlayerRotationBefore = playerRotationBefore;
+        this.lastNonZeroWorldMousePlayerRotationAfter = describeRotation(playerAfter);
+        this.lastNonZeroWorldMouseCameraRotationBefore = cameraRotationBefore;
+        this.lastNonZeroWorldMouseCameraRotationAfter = describeRotation(cameraEntityAfter);
+    }
+
+    public double lastNonZeroWorldAccumulatedDX() {
+        return this.lastNonZeroWorldAccumulatedDX;
+    }
+
+    public double lastNonZeroWorldAccumulatedDY() {
+        return this.lastNonZeroWorldAccumulatedDY;
+    }
+
+    @Nullable
+    public String lastNonZeroWorldMousePlayerRotationBefore() {
+        return this.lastNonZeroWorldMousePlayerRotationBefore;
+    }
+
+    @Nullable
+    public String lastNonZeroWorldMousePlayerRotationAfter() {
+        return this.lastNonZeroWorldMousePlayerRotationAfter;
+    }
+
+    @Nullable
+    public String lastNonZeroWorldMouseCameraRotationBefore() {
+        return this.lastNonZeroWorldMouseCameraRotationBefore;
+    }
+
+    @Nullable
+    public String lastNonZeroWorldMouseCameraRotationAfter() {
+        return this.lastNonZeroWorldMouseCameraRotationAfter;
+    }
+
+    @Nullable
+    public String describeActiveContextDrift(Minecraft minecraft) {
+        ClientContext activeContext = this.activeContext();
+        List<String> drift = new ArrayList<>();
+        addUnexpectedRawState(drift, "raw_player", minecraft.player, describePlayer(minecraft.player));
+        addUnexpectedRawState(drift, "raw_level", minecraft.level, describeLevel(minecraft.level));
+        addUnexpectedRawState(drift, "raw_gameMode", minecraft.gameMode, describeObject(minecraft.gameMode));
+        addUnexpectedRawState(drift, "raw_camera", minecraft.cameraEntity, describeEntity(minecraft.cameraEntity));
+        addUnexpectedRawState(drift, "raw_screen", minecraft.screen, describeScreen(minecraft.screen));
+        addUnexpectedRawState(drift, "raw_crosshairEntity", minecraft.crosshairPickEntity, describeEntity(minecraft.crosshairPickEntity));
+        addUnexpectedRawState(drift, "raw_hitResult", minecraft.hitResult, describeHitResult(minecraft.hitResult));
+        addUnexpectedRawState(drift, "raw_gui", minecraft.gui, describeObject(minecraft.gui));
+        addUnexpectedRawState(drift, "raw_gameRenderer", minecraft.gameRenderer, describeObject(minecraft.gameRenderer));
+        addUnexpectedRawState(drift, "raw_levelRenderer", minecraft.levelRenderer, describeObject(minecraft.levelRenderer));
+        addUnexpectedRawState(drift, "raw_particleEngine", minecraft.particleEngine, describeObject(minecraft.particleEngine));
+        if (activeContext.player() == null && this.currentScreen() == null) {
+            addUnexpectedRawState(drift, "raw_screen_without_context", minecraft.screen, describeScreen(minecraft.screen));
+        }
+        return drift.isEmpty() ? null : String.join(" | ", drift);
+    }
+
+    private static void addDrift(List<String> drift, String label, @Nullable Object runtimeValue, @Nullable Object vanillaValue, String runtimeDescription, String vanillaDescription) {
+        if (runtimeValue != vanillaValue) {
+            drift.add(label + "=" + runtimeDescription + " != " + vanillaDescription);
+        }
+    }
+
+    private static void addUnexpectedRawState(List<String> drift, String label, @Nullable Object rawValue, String rawDescription) {
+        if (rawValue != null) {
+            drift.add(label + "=" + rawDescription);
+        }
+    }
+
+    private void bindRenderStateToContext(
+        int clientContextId,
+        @Nullable Gui gui,
+        @Nullable GameRenderer gameRenderer,
+        @Nullable LevelRenderer levelRenderer,
+        @Nullable ParticleEngine particleEngine,
+        @Nullable ToastComponent toast,
+        @Nullable Camera mainCamera,
+        @Nullable ItemInHandRenderer itemInHandRenderer,
+        @Nullable SessionPresentationState presentationState
+    ) {
+        ClientRenderContext renderContext = this.clientContextManager.getOrCreateContext(clientContextId).renderContext();
+        boolean changed = renderContext.gui() != gui
+            || renderContext.gameRenderer() != gameRenderer
+            || renderContext.levelRenderer() != levelRenderer
+            || renderContext.particleEngine() != particleEngine
+            || renderContext.toast() != toast
+            || renderContext.mainCamera() != mainCamera
+            || renderContext.itemInHandRenderer() != itemInHandRenderer
+            || renderContext.presentationState() != presentationState;
+        renderContext.bind(gui, gameRenderer, levelRenderer, particleEngine, toast, mainCamera, itemInHandRenderer, presentationState);
+        if (changed) {
+            LOGGER.debug(
+                "TSW runtime bound render state gui={}, gameRenderer={}, levelRenderer={}, particleEngine={}, toast={}, camera={}, itemInHandRenderer={}, presentationState={} to context {}",
+                describeObject(gui),
+                describeObject(gameRenderer),
+                describeObject(levelRenderer),
+                describeObject(particleEngine),
+                describeObject(toast),
+                describeObject(mainCamera),
+                describeObject(itemInHandRenderer),
+                describeObject(presentationState),
+                clientContextId
+            );
+        }
+    }
+
+    List<ClientContextSession> sessionsSnapshot() {
+        return new ArrayList<>(this.sessionsByContextId.values());
+    }
+
+    void ensureRenderStateForContext(Minecraft minecraft, int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientRenderContext primaryRenderContext = this.primaryContext().renderContext();
+        ClientRenderContext renderContext = context.renderContext();
+        Gui gui = renderContext.gui();
+        GameRenderer gameRenderer = renderContext.gameRenderer();
+        LevelRenderer levelRenderer = renderContext.levelRenderer();
+        ParticleEngine particleEngine = renderContext.particleEngine();
+        ToastComponent toast = renderContext.toast();
+        Camera mainCamera = renderContext.mainCamera();
+        ItemInHandRenderer itemInHandRenderer = renderContext.itemInHandRenderer();
+        SessionPresentationState presentationState = renderContext.presentationState();
+        boolean createdLevelRenderer = false;
+        boolean primaryContext = clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+
+        if (gui == null || (!primaryContext && isBorrowed(gui, primaryRenderContext.gui()))) {
+            gui = new Gui(minecraft);
+        }
+        if (toast == null || (!primaryContext && isBorrowed(toast, primaryRenderContext.toast()))) {
+            toast = new ToastComponent(minecraft);
+        }
+        if (mainCamera == null || (!primaryContext && isBorrowed(mainCamera, primaryRenderContext.mainCamera()))) {
+            mainCamera = new Camera();
+        }
+
+        boolean needsIndependentRenderStack = !primaryContext && (
+            gameRenderer == null
+                || levelRenderer == null
+                || itemInHandRenderer == null
+                || isBorrowed(gameRenderer, primaryRenderContext.gameRenderer())
+                || isBorrowed(levelRenderer, primaryRenderContext.levelRenderer())
+                || isBorrowed(itemInHandRenderer, primaryRenderContext.itemInHandRenderer())
+        );
+
+        if (needsIndependentRenderStack) {
+            RenderBuffers renderBuffers = new RenderBuffers(Math.max(1, Runtime.getRuntime().availableProcessors()));
+            itemInHandRenderer = new ItemInHandRenderer(minecraft, minecraft.getEntityRenderDispatcher(), minecraft.getItemRenderer());
+            gameRenderer = this.createIndependentGameRenderer(minecraft, itemInHandRenderer, renderBuffers);
+            levelRenderer = this.createIndependentLevelRenderer(minecraft, renderBuffers, context.level());
+            createdLevelRenderer = true;
+        } else if (primaryContext && levelRenderer == null) {
+            throw new IllegalStateException("TSW primary render context lost its LevelRenderer");
+        }
+
+        if (particleEngine == null || (!primaryContext && isBorrowed(particleEngine, primaryRenderContext.particleEngine()))) {
+            particleEngine = context.level() != null ? this.createIndependentParticleEngine(minecraft, context.level()) : null;
+        }
+        if (presentationState == null) {
+            presentationState = clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
+                ? SessionPresentationState.capture(gui, gameRenderer, itemInHandRenderer, particleEngine)
+                : SessionPresentationState.createSecondaryBaseline(gui, gameRenderer, itemInHandRenderer, particleEngine, context.level());
+        } else {
+            if (presentationState.guiState() == null && gui != null) {
+                presentationState.bindGuiState(GuiState.capture(gui));
+            }
+            if (presentationState.gameRendererState() == null && gameRenderer != null) {
+                presentationState.bindGameRendererState(
+                    clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
+                        ? GameRendererState.capture(gameRenderer)
+                        : GameRendererState.createSecondaryBaseline(gameRenderer)
+                );
+            }
+            if (presentationState.itemInHandRendererState() == null && itemInHandRenderer != null) {
+                presentationState.bindItemInHandRendererState(ItemInHandRendererState.capture(itemInHandRenderer));
+            }
+            if (presentationState.particleEngineState() == null && particleEngine != null) {
+                presentationState.bindParticleEngineState(
+                    clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
+                        ? ParticleEngineState.capture(particleEngine)
+                        : ParticleEngineState.createEmptyLike(particleEngine, context.level())
+                );
+            }
+        }
+
+        if (createdLevelRenderer) {
+            levelRenderer.setLevel(context.level());
+        }
+        if (presentationState != null && presentationState.particleEngineState() != null) {
+            presentationState.bindParticleEngineState(presentationState.particleEngineState().withLevel(context.level()));
+        }
+        this.bindRenderStateToContext(
+            clientContextId,
+            gui,
+            gameRenderer,
+            levelRenderer,
+            particleEngine,
+            toast,
+            mainCamera,
+            itemInHandRenderer,
+            presentationState
+        );
+        this.assertNoBorrowedRenderState(clientContextId, primaryRenderContext, context.renderContext());
+    }
+
+    void clearContextRuntimeState(int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        context.clearWorldBinding();
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        if (session != null) {
+            session.screenLifecycle().clearScreen(context);
+        } else {
+            context.bindScreen(null);
+        }
+        ClientRenderContext renderContext = context.renderContext();
+        LevelRenderer levelRenderer = renderContext.levelRenderer();
+        if (levelRenderer != null) {
+            levelRenderer.setLevel(null);
+            levelRenderer.allChanged();
+            levelRenderer.needsUpdate();
+        }
+        SessionPresentationState presentationState = renderContext.presentationState();
+        if (presentationState != null && presentationState.particleEngineState() != null) {
+            presentationState.bindParticleEngineState(presentationState.particleEngineState().withLevel(null));
+        }
+        if (this.appliedPresentationContextId != null && this.appliedPresentationContextId == clientContextId) {
+            this.appliedPresentationContextId = null;
+        }
+    }
+
+    private GameRenderer createIndependentGameRenderer(Minecraft minecraft, ItemInHandRenderer itemInHandRenderer, RenderBuffers renderBuffers) {
+        GameRenderer gameRenderer = new GameRenderer(minecraft, itemInHandRenderer, minecraft.getResourceManager(), renderBuffers);
+        PreparableReloadListener reloadListener = gameRenderer.createReloadListener();
+        reloadListener.reload(
+            directPreparationBarrier(),
+            minecraft.getResourceManager(),
+            InactiveProfiler.INSTANCE,
+            InactiveProfiler.INSTANCE,
+            DIRECT_EXECUTOR,
+            DIRECT_EXECUTOR
+        ).join();
+        gameRenderer.preloadUiShader(minecraft.getVanillaPackResources().asProvider());
+        return gameRenderer;
+    }
+
+    private LevelRenderer createIndependentLevelRenderer(Minecraft minecraft, RenderBuffers renderBuffers, @Nullable ClientLevel level) {
+        LevelRenderer levelRenderer = new LevelRenderer(minecraft, minecraft.getEntityRenderDispatcher(), minecraft.getBlockEntityRenderDispatcher(), renderBuffers);
+        levelRenderer.onResourceManagerReload(minecraft.getResourceManager());
+        levelRenderer.resize(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
+        levelRenderer.setLevel(level);
+        return levelRenderer;
+    }
+
+    @Nullable
+    private ParticleEngine createIndependentParticleEngine(Minecraft minecraft, @Nullable ClientLevel level) {
+        if (level == null) {
+            return null;
+        }
+
+        ParticleEngine particleEngine = new ParticleEngine(level, minecraft.getTextureManager());
+        net.neoforged.neoforge.client.ClientHooks.onRegisterParticleProviders(particleEngine);
+        particleEngine.reload(
+            directPreparationBarrier(),
+            minecraft.getResourceManager(),
+            InactiveProfiler.INSTANCE,
+            InactiveProfiler.INSTANCE,
+            DIRECT_EXECUTOR,
+            DIRECT_EXECUTOR
+        ).join();
+        return particleEngine;
+    }
+
+    private void assertNoBorrowedRenderState(int clientContextId, ClientRenderContext primaryRenderContext, ClientRenderContext renderContext) {
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return;
+        }
+
+        assertNotBorrowed(clientContextId, "Gui", renderContext.gui(), primaryRenderContext.gui());
+        assertNotBorrowed(clientContextId, "GameRenderer", renderContext.gameRenderer(), primaryRenderContext.gameRenderer());
+        assertNotBorrowed(clientContextId, "LevelRenderer", renderContext.levelRenderer(), primaryRenderContext.levelRenderer());
+        assertNotBorrowed(clientContextId, "ParticleEngine", renderContext.particleEngine(), primaryRenderContext.particleEngine());
+        assertNotBorrowed(clientContextId, "ToastComponent", renderContext.toast(), primaryRenderContext.toast());
+        assertNotBorrowed(clientContextId, "Camera", renderContext.mainCamera(), primaryRenderContext.mainCamera());
+        assertNotBorrowed(clientContextId, "ItemInHandRenderer", renderContext.itemInHandRenderer(), primaryRenderContext.itemInHandRenderer());
+    }
+
+    private static void assertNotBorrowed(int clientContextId, String label, @Nullable Object candidate, @Nullable Object primaryObject) {
+        if (isBorrowed(candidate, primaryObject)) {
+            throw new IllegalStateException("TSW context " + clientContextId + " borrowed primary " + label);
+        }
+    }
+
+    private static boolean isBorrowed(@Nullable Object candidate, @Nullable Object primaryObject) {
+        return candidate != null && primaryObject != null && candidate == primaryObject;
+    }
+
+    private static PreparableReloadListener.PreparationBarrier directPreparationBarrier() {
+        return new PreparableReloadListener.PreparationBarrier() {
+            @Override
+            public <T> CompletableFuture<T> wait(T preparedObject) {
+                return CompletableFuture.completedFuture(preparedObject);
+            }
+        };
+    }
+
+    private int nextSecondaryContextId() {
+        int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1;
+        while (this.sessionsByContextId.containsKey(clientContextId)) {
+            clientContextId++;
+        }
+        return clientContextId;
+    }
+
+    private int runtimeContextId() {
+        Integer currentContextId = ClientContextExecution.currentContextId();
+        if (currentContextId != null) {
+            return currentContextId;
+        }
+        return this.defaultAmbientContextId();
+    }
+
+    private int renderContextId() {
+        Integer currentContextId = ClientContextExecution.currentContextId();
+        if (currentContextId != null) {
+            return currentContextId;
+        }
+        return this.defaultPresentationContextId();
+    }
+
+    private int defaultPresentationContextId() {
+        if (this.presentContextCount() <= 1) {
+            return this.controlledContextId();
+        }
+        if (this.appliedPresentationContextId != null && this.isPresentationContextAvailable(this.appliedPresentationContextId)) {
+            return this.appliedPresentationContextId;
+        }
+        return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+    }
+
+    private boolean isPresentationContextAvailable(int clientContextId) {
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return true;
+        }
+        return this.sessionsByContextId.containsKey(clientContextId);
+    }
+
+    private int defaultAmbientContextId() {
+        return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+    }
+
+    private void handleSplitToggleInput(Minecraft minecraft) {
+        if (SplitScreenKeys.consumeCycleSplit()) {
+            this.cycleSplitPlayersAndLayout(minecraft);
+        }
+    }
+
+    private void handleControlCycleInput(Minecraft minecraft) {
+        if (SplitScreenKeys.consumeCycleControlContext()) {
+            this.cycleControlledContext(minecraft);
+        }
+    }
+
+    private void syncMouseForControlledContext(Minecraft minecraft) {
+        Screen controlledScreen = this.screenForContext(this.controlledContextId());
+        if (controlledScreen != null) {
+            minecraft.mouseHandler.releaseMouse();
+            KeyMapping.releaseAll();
+            return;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(this.controlledContextId());
+        if (context.player() != null && context.level() != null && context.gameMode() != null) {
+            minecraft.mouseHandler.grabMouse();
+        }
+    }
+
+    private void resetToPrimary() {
+        List<Integer> secondaryContextIds = new ArrayList<>();
+        for (ClientContextSession session : this.sessionsByContextId.values()) {
+            if (session.isSecondary()) {
+                secondaryContextIds.add(session.clientContextId());
+            }
+        }
+
+        for (Integer clientContextId : secondaryContextIds) {
+            ClientContextSession session = this.sessionsByContextId.remove(clientContextId);
+            if (session != null) {
+                session.disconnect(this);
+            }
+            ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+            context.clearWorldBinding();
+            context.bindScreen(null);
+            context.renderContext().clear();
+        }
+
+        this.activeContext().bindScreen(null);
+        this.clientContextManager.setActiveClientContextId(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        this.manualViewportLayout = null;
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft != null) {
+            this.appliedPresentationContextId = null;
+            this.refreshLayoutSensitiveRenderState(minecraft);
+            this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        } else {
+            this.appliedPresentationContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+        }
+    }
+
+    private void refreshLayoutSensitiveRenderState(Minecraft minecraft) {
+        ViewportRenderContext.endGuiPass();
+        ViewportRenderContext.end();
+        int width = minecraft.getWindow().getWidth();
+        int height = minecraft.getWindow().getHeight();
+        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
+            this.ensureRenderStateForContext(minecraft, clientContextId);
+            ClientRenderContext renderContext = this.clientContextManager.getOrCreateContext(clientContextId).renderContext();
+            GameRenderer gameRenderer = renderContext.gameRenderer();
+            if (gameRenderer != null) {
+                gameRenderer.resize(width, height);
+            }
+            LevelRenderer levelRenderer = renderContext.levelRenderer();
+            if (levelRenderer != null) {
+                levelRenderer.resize(width, height);
+                levelRenderer.needsUpdate();
+            }
+        }
+    }
+
+    private int presentContextCount() {
+        int present = 0;
+        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
+            if (this.isVisibleContext(clientContextId)) {
+                present++;
+            }
+        }
+        return Math.max(1, present);
+    }
+
+    private void recompactLayoutAfterSecondaryRemoval() {
+        int sessionCount = this.sessionsByContextId.size();
+        if (sessionCount <= 1) {
+            this.manualViewportLayout = null;
+        } else if (sessionCount == 2) {
+            this.manualViewportLayout = ViewportLayout.TWO_VERTICAL;
+        } else {
+            this.manualViewportLayout = ViewportLayout.FOUR_GRID;
+        }
+    }
+
+    private boolean isVisibleContext(int clientContextId) {
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return true;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        return this.isContextRenderable(clientContextId)
+            || (session != null && session.connection() != null)
+            || context.screen() != null;
+    }
+
+    private boolean isContextControllable(int clientContextId) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        return clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
+            || context.player() != null
+            || context.screen() != null;
+    }
+
+    private static String describePlayer(@Nullable LocalPlayer player) {
+        return player != null ? player.getGameProfile().getName() + "#" + player.getId() : "null";
+    }
+
+    private static String describeLevel(@Nullable ClientLevel level) {
+        return level != null ? level.dimension().location().toString() : "null";
+    }
+
+    private static String describeEntity(@Nullable Entity entity) {
+        return entity != null ? entity.getType().toShortString() + "#" + entity.getId() : "null";
+    }
+
+    private static String describeScreen(@Nullable Screen screen) {
+        return screen != null ? screen.getClass().getSimpleName() : "null";
+    }
+
+    private static String describeHitResult(@Nullable HitResult hitResult) {
+        return hitResult != null ? hitResult.getType().name() : "null";
+    }
+
+    private static String describeRotation(@Nullable Entity entity) {
+        if (entity == null) {
+            return "null";
+        }
+        return String.format(Locale.ROOT, "yaw=%.2f,pitch=%.2f", entity.getYRot(), entity.getXRot());
+    }
+
+    private static String describeObject(@Nullable Object object) {
+        return object != null ? object.getClass().getSimpleName() + "@" + Integer.toHexString(System.identityHashCode(object)) : "null";
+    }
+
+    private static boolean samePlayer(@Nullable LocalPlayer first, @Nullable LocalPlayer second) {
+        return first == second;
+    }
+
+    private static boolean sameLevel(@Nullable ClientLevel first, @Nullable ClientLevel second) {
+        return first == second;
+    }
+
+    private static boolean sameEntity(@Nullable Entity first, @Nullable Entity second) {
+        return first == second;
+    }
+
+    private static boolean sameScreen(@Nullable Screen first, @Nullable Screen second) {
+        return first == second;
+    }
+
+    private static boolean sameHitResult(@Nullable HitResult first, @Nullable HitResult second) {
+        if (first == second) {
+            return true;
+        }
+        return first != null && second != null && first.getType() == second.getType();
+    }
+}

@@ -26,6 +26,6 @@ public abstract class BaseScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        net.alnv.reforgedapi.API.utils.PanoramaRender360.render(guiGraphics, this.width, this.height);
+        net.alnv.javareforged.API.utils.PanoramaRender360.render(guiGraphics, this.width, this.height);
     }
 }

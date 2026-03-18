@@ -12,4 +12,9 @@ public class ConfigSoundsLogic {
     public static int maxStartTicks = 60 * 20;  // 1 minuto
     public static int minDelayTicks = 20 * 20;  // 20 segundos
     public static int maxDelayTicks = 60 * 20;  // 1 minuto
+
+    public static int menuMinStartTicks = minStartTicks;
+    public static int menuMaxStartTicks = maxStartTicks;
+    public static int menuMinDelayTicks = minDelayTicks;
+    public static int menuMaxDelayTicks = maxDelayTicks;
 }

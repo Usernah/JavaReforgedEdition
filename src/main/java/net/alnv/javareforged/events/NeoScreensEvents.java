@@ -1,10 +1,7 @@
 package net.alnv.javareforged.events;
 
 import net.alnv.javareforged.layouts.HomeLayout;
-import net.alnv.javareforged.layouts.PauseLayout;
 import net.alnv.javareforged.screens.MainScreen;
-import net.alnv.javareforged.screens.ctm_TitleScreen;
-import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -26,11 +23,6 @@ public class NeoScreensEvents {
         if (event.getScreen() instanceof TitleScreen && !(event.getScreen() instanceof MainScreen)) {
             // ...la reemplazamos por nuestra pantalla personalizada.
             event.setNewScreen(new MainScreen(new HomeLayout()));
-        }
-
-        if (event.getScreen() instanceof PauseScreen && !(event.getScreen() instanceof MainScreen)) {
-            // ...la reemplazamos por nuestra pantalla personalizada.
-            event.setNewScreen(new MainScreen(new PauseLayout()));
         }
     }
 

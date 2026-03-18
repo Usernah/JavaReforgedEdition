@@ -1,8 +1,7 @@
 package net.alnv.javareforged.input;
 
 import com.mojang.blaze3d.platform.InputConstants;
-import net.alnv.reforgedapi.API.input.KeyMappingBuilder;
-import net.alnv.reforgedapi.Reforgedapi;
+import net.alnv.javareforged.API.input.KeyMappingBuilder;
 import net.minecraft.client.KeyMapping;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;

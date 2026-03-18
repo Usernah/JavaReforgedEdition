@@ -1,0 +1,73 @@
+{
+    "targets": [
+        "swap"
+    ],
+    "passes": [
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "minecraft:main",
+            "outtarget": "swap",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 1.0, 0.0 ] },
+                { "name": "Radius", "values": [ 12.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        },
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "swap",
+            "outtarget": "minecraft:main",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 0.0, 1.0 ] },
+                { "name": "Radius", "values": [ 12.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        },
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "minecraft:main",
+            "outtarget": "swap",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 1.0, 0.0 ] },
+                { "name": "Radius", "values": [ 6.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        },
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "swap",
+            "outtarget": "minecraft:main",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 0.0, 1.0 ] },
+                { "name": "Radius", "values": [ 6.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        },
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "minecraft:main",
+            "outtarget": "swap",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 1.0, 0.0 ] },
+                { "name": "Radius", "values": [ 2.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        },
+        {
+            "name": "javareforged:blur_vignette",
+            "intarget": "swap",
+            "outtarget": "minecraft:main",
+            "use_linear_filter": true,
+            "uniforms": [
+                { "name": "BlurDir", "values": [ 0.0, 1.0 ] },
+                { "name": "Radius", "values": [ 2.0 ] },
+                { "name": "RadiusMultiplier", "values": [ 1.0 ] }
+            ]
+        }
+    ]
+}

@@ -1,9 +1,9 @@
 package net.alnv.javareforged.screens;
 
-import net.alnv.reforgedapi.API.components.widgets.Button;
-import net.alnv.reforgedapi.API.components.widgets.ScrollablePanel;
-import net.alnv.reforgedapi.API.components.widgets.Scrollbar;
-import net.alnv.reforgedapi.API.render.Render;
+import net.alnv.javareforged.API.components.widgets.Button;
+import net.alnv.javareforged.API.components.widgets.ScrollablePanel;
+import net.alnv.javareforged.API.components.widgets.Scrollbar;
+import net.alnv.javareforged.API.render.Render;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;

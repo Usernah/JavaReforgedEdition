@@ -1,12 +1,11 @@
 package net.alnv.javareforged.mixin;
 
 import com.mojang.blaze3d.platform.Window;
+import net.alnv.javareforged.util.LocalPlayerRuntimeCompat;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Window.class)
 public abstract class WindowMixin {
@@ -20,6 +19,7 @@ public abstract class WindowMixin {
 
     @ModifyVariable(method = "setGuiScale", at = @At("HEAD"), argsOnly = true)
     private double smoothGuiScale(double originalScale) {
+
         // Usamos framebufferWidth y framebufferHeight en lugar de width/height.
         // Estos valores se actualizan en el callback de GLFW justo antes de recalcular la escala,
         // lo que soluciona el problema de que la UI no se ajuste al salir de pantalla completa.
