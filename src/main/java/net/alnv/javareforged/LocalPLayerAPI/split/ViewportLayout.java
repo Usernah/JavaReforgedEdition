@@ -4,6 +4,7 @@ public enum ViewportLayout {
     SINGLE(1, "single"),
     TWO_VERTICAL(2, "two_vertical"),
     TWO_HORIZONTAL(2, "two_horizontal"),
+    THREE_GRID(3, "three_grid"),
     FOUR_GRID(4, "four_grid");
 
     private final int slots;
@@ -26,6 +27,7 @@ public enum ViewportLayout {
         return switch (Math.max(1, contextCount)) {
             case 1 -> SINGLE;
             case 2 -> TWO_VERTICAL;
+            case 3 -> THREE_GRID;
             default -> FOUR_GRID;
         };
     }
@@ -43,6 +45,16 @@ public enum ViewportLayout {
                 case 1 -> new Viewport(0, height / 2, width, height - (height / 2));
                 default -> new Viewport(0, 0, 0, 0);
             };
+            case THREE_GRID -> {
+                int halfWidth = width / 2;
+                int halfHeight = height / 2;
+                yield switch (index) {
+                    case 0 -> new Viewport(0, 0, halfWidth, halfHeight);
+                    case 1 -> new Viewport(halfWidth, 0, width - halfWidth, halfHeight);
+                    case 2 -> new Viewport(0, halfHeight, halfWidth, height - halfHeight);
+                    default -> new Viewport(0, 0, 0, 0);
+                };
+            }
             case FOUR_GRID -> {
                 int halfWidth = width / 2;
                 int halfHeight = height / 2;

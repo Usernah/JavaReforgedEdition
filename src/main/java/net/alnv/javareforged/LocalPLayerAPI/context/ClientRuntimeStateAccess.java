@@ -179,7 +179,7 @@ public final class ClientRuntimeStateAccess {
             return inputContextId;
         }
 
-        if (runtime.visibleContextIds().size() > 1) {
+        if (runtime.visibleContextCount() > 1) {
             throw new IllegalStateException("TSW gameplay state requested without explicit context while split is active");
         }
 

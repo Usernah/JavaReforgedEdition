@@ -376,7 +376,7 @@ public abstract class MouseHandlerMixin {
     @Unique
     private Viewport tsw$activeInputViewport() {
         ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
-        if (runtime == null || runtime.visibleContextIds().size() <= 1) {
+        if (runtime == null || runtime.visibleContextCount() <= 1) {
             return null;
         }
 

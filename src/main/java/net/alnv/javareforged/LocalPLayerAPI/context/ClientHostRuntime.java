@@ -2,6 +2,7 @@ package net.alnv.javareforged.LocalPLayerAPI.context;
 
 import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -12,6 +13,7 @@ import javax.annotation.Nullable;
 import net.alnv.javareforged.LocalPLayerAPI.screen.SplitPrimaryPauseScreen;
 import net.alnv.javareforged.LocalPLayerAPI.screen.SplitSecondaryPauseScreen;
 import net.alnv.javareforged.LocalPLayerAPI.split.ClientContextFlags;
+import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficSlotOwner;
 import net.alnv.javareforged.LocalPLayerAPI.split.SplitScreenKeys;
 import net.alnv.javareforged.LocalPLayerAPI.split.Viewport;
 import net.alnv.javareforged.LocalPLayerAPI.split.ViewportLayout;
@@ -40,10 +42,10 @@ import org.slf4j.Logger;
 
 public final class ClientHostRuntime {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final int MAX_SECONDARY_CONTEXTS = 3;
+    private static final int MAX_SECONDARY_CONTEXTS = ClientContextManager.MAX_CLIENT_CONTEXTS - 1;
     private static final Executor DIRECT_EXECUTOR = Runnable::run;
     private final ClientContextManager clientContextManager = new ClientContextManager();
-    private final Map<Integer, ClientContextSession> sessionsByContextId = new LinkedHashMap<>();
+    private final ClientContextSession[] sessionsByContextId = new ClientContextSession[ClientContextManager.MAX_CLIENT_CONTEXTS];
     private final Map<Connection, Integer> contextIdsByConnection = new LinkedHashMap<>();
     private final ClientSessionRunner sessionRunner;
     @Nullable
@@ -80,7 +82,7 @@ public final class ClientHostRuntime {
         this.strictPlayerOwnership = true;
         this.strictRenderOwnership = true;
         this.sessionRunner = new ClientSessionRunner(this);
-        this.sessionsByContextId.put(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null));
+        this.sessionsByContextId[ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID] = new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null);
     }
 
     public ClientContextManager contextManager() {
@@ -114,14 +116,16 @@ public final class ClientHostRuntime {
 
     @Nullable
     public ClientContextSession sessionForContext(int clientContextId) {
-        return this.sessionsByContextId.get(clientContextId);
+        return ClientContextManager.isValidClientContextId(clientContextId) ? this.sessionsByContextId[clientContextId] : null;
     }
 
     public ClientContextSession primarySession() {
-        return this.sessionsByContextId.computeIfAbsent(
-            ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID,
-            id -> new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null)
-        );
+        ClientContextSession session = this.sessionsByContextId[ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID];
+        if (session == null) {
+            session = new ClientContextSession(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, null);
+            this.sessionsByContextId[ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID] = session;
+        }
+        return session;
     }
 
     @Nullable
@@ -131,19 +135,16 @@ public final class ClientHostRuntime {
             return null;
         }
 
-        int secondaryCount = 0;
-        for (ClientContextSession session : this.sessionsByContextId.values()) {
-            if (session.isSecondary()) {
-                secondaryCount++;
-            }
-        }
-        if (secondaryCount >= MAX_SECONDARY_CONTEXTS) {
+        if (this.secondarySessionCount() >= MAX_SECONDARY_CONTEXTS) {
             return null;
         }
 
         int clientContextId = this.nextSecondaryContextId();
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return null;
+        }
         ClientContextSession session = new ClientContextSession(clientContextId, ClientContextSession.profileFor(primaryPlayer, clientContextId + 1));
-        this.sessionsByContextId.put(clientContextId, session);
+        this.sessionsByContextId[clientContextId] = session;
         this.clientContextManager.getOrCreateContext(clientContextId);
         this.ensureRenderStateForContext(minecraft, clientContextId);
         session.ensureConnected(minecraft, this);
@@ -152,7 +153,10 @@ public final class ClientHostRuntime {
     }
 
     public boolean activateContext(Minecraft minecraft, int clientContextId) {
-        if (clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && !this.sessionsByContextId.containsKey(clientContextId)) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
+        if (clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && this.sessionsByContextId[clientContextId] == null) {
             return false;
         }
 
@@ -174,12 +178,7 @@ public final class ClientHostRuntime {
     }
 
     public boolean isSplitActive() {
-        for (ClientContextSession session : this.sessionsByContextId.values()) {
-            if (session.isSecondary()) {
-                return true;
-            }
-        }
-        return false;
+        return this.secondarySessionCount() > 0;
     }
 
     public boolean isControllingContext(int clientContextId) {
@@ -197,39 +196,33 @@ public final class ClientHostRuntime {
         return ViewportLayout.forContextCount(this.presentContextCount());
     }
 
+    public int visibleContextCount() {
+        int[] visibleContextIds = new int[ClientContextManager.MAX_CLIENT_CONTEXTS];
+        int visibleCount = this.collectVisibleContextIds(visibleContextIds);
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = visibleCount;
+        return visibleCount;
+    }
+
+    public int[] visibleContextSlots() {
+        int[] visibleContextIds = new int[ClientContextManager.MAX_CLIENT_CONTEXTS];
+        int visibleCount = this.collectVisibleContextIds(visibleContextIds);
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = visibleCount;
+        return Arrays.copyOf(visibleContextIds, visibleCount);
+    }
+
     public List<Integer> visibleContextIds() {
-        ViewportLayout layout = this.layout();
-        List<Integer> visible = new ArrayList<>();
-        if (layout == ViewportLayout.SINGLE) {
-            int activeClientContextId = this.clientContextManager.getActiveClientContextId();
-            if (this.isVisibleContext(activeClientContextId)) {
-                visible.add(activeClientContextId);
-            } else {
-                visible.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
-            }
-            ClientContextFlags.VISIBLE_CONTEXT_COUNT = visible.size();
-            return visible;
+        int[] visibleContextIds = this.visibleContextSlots();
+        List<Integer> visible = new ArrayList<>(visibleContextIds.length);
+        for (int clientContextId : visibleContextIds) {
+            visible.add(clientContextId);
         }
-
-        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
-            if (this.isVisibleContext(clientContextId)) {
-                visible.add(clientContextId);
-            }
-        }
-
-        if (visible.isEmpty()) {
-            visible.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
-        }
-
-        List<Integer> limited = visible.subList(0, Math.min(visible.size(), layout.slots()));
-        ClientContextFlags.VISIBLE_CONTEXT_COUNT = limited.size();
-        return List.copyOf(limited);
+        return List.copyOf(visible);
     }
 
     public Viewport viewportForContext(int clientContextId, int width, int height) {
-        List<Integer> visible = this.visibleContextIds();
-        for (int index = 0; index < visible.size(); index++) {
-            if (visible.get(index) == clientContextId) {
+        int[] visibleContextIds = this.visibleContextSlots();
+        for (int index = 0; index < visibleContextIds.length; index++) {
+            if (visibleContextIds[index] == clientContextId) {
                 return this.layout().viewportFor(index, width, height);
             }
         }
@@ -242,7 +235,7 @@ public final class ClientHostRuntime {
         ClientLevel level = context.level();
         MultiPlayerGameMode gameMode = context.gameMode();
         Entity cameraEntity = context.cameraEntity() != null ? context.cameraEntity() : player;
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
         boolean connectionReady = session == null || session.isConnected();
         return level != null
             && player != null
@@ -256,28 +249,14 @@ public final class ClientHostRuntime {
     }
 
     public void cycleSplitPlayersAndLayout(Minecraft minecraft) {
-        if (this.sessionsByContextId.size() <= 1) {
-            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
-            if (created != null) {
-                this.manualViewportLayout = ViewportLayout.TWO_VERTICAL;
-            }
-        } else if (this.sessionsByContextId.size() == 2 && this.layout() != ViewportLayout.TWO_HORIZONTAL) {
-            this.manualViewportLayout = ViewportLayout.TWO_HORIZONTAL;
-        } else if (this.sessionsByContextId.size() == 2) {
-            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
-            if (created != null) {
-                this.manualViewportLayout = ViewportLayout.FOUR_GRID;
-            }
-        } else if (this.sessionsByContextId.size() == 3) {
-            ClientContextSession created = this.createSecondaryContextFromPrimary(minecraft);
-            if (created != null) {
-                this.manualViewportLayout = ViewportLayout.FOUR_GRID;
-            }
+        if (this.activeSessionCount() < ClientContextManager.MAX_CLIENT_CONTEXTS) {
+            this.createSecondaryContextFromPrimary(minecraft);
+            this.manualViewportLayout = this.defaultLayoutForSessionCount(this.activeSessionCount());
         } else {
             this.resetToPrimary();
         }
 
-        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextCount();
         this.refreshLayoutSensitiveRenderState(minecraft);
         if (this.presentContextCount() > 1) {
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
@@ -288,25 +267,29 @@ public final class ClientHostRuntime {
     }
 
     public void cycleControlledContext(Minecraft minecraft) {
-        List<Integer> controllableContextIds = new ArrayList<>();
-        for (int clientContextId : this.visibleContextIds()) {
+        int[] visibleContextIds = this.visibleContextSlots();
+        int[] controllableContextIds = new int[ClientContextManager.MAX_CLIENT_CONTEXTS];
+        int controllableCount = 0;
+        for (int clientContextId : visibleContextIds) {
             if (this.isContextControllable(clientContextId)) {
-                controllableContextIds.add(clientContextId);
+                controllableContextIds[controllableCount++] = clientContextId;
             }
         }
 
-        if (controllableContextIds.isEmpty()) {
-            controllableContextIds.add(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        if (controllableCount == 0) {
+            controllableContextIds[controllableCount++] = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
         }
 
         int activeClientContextId = this.clientContextManager.getActiveClientContextId();
         int nextIndex = 0;
-        int activeIndex = controllableContextIds.indexOf(activeClientContextId);
-        if (activeIndex >= 0) {
-            nextIndex = (activeIndex + 1) % controllableContextIds.size();
+        for (int index = 0; index < controllableCount; index++) {
+            if (controllableContextIds[index] == activeClientContextId) {
+                nextIndex = (index + 1) % controllableCount;
+                break;
+            }
         }
 
-        int nextContextId = controllableContextIds.get(nextIndex);
+        int nextContextId = controllableContextIds[nextIndex];
         this.activateContext(minecraft, nextContextId);
         LOGGER.info("TSW runtime control focus moved to context {} ({})", nextContextId, describePlayer(this.clientContextManager.getOrCreateContext(nextContextId).player()));
     }
@@ -315,11 +298,14 @@ public final class ClientHostRuntime {
         this.handleSplitToggleInput(minecraft);
         this.handleControlCycleInput(minecraft);
         this.sessionRunner.tickAllSessions(minecraft);
-        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextCount();
     }
 
     public void bindConnection(Connection connection, int clientContextId) {
-        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
+        ClientContextSession session = this.ensureSession(clientContextId, null);
         session.setConnection(connection);
         this.contextIdsByConnection.put(connection, clientContextId);
     }
@@ -330,7 +316,7 @@ public final class ClientHostRuntime {
             return;
         }
 
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
         if (session != null && session.connection() == connection) {
             session.setConnection(null);
         }
@@ -342,7 +328,7 @@ public final class ClientHostRuntime {
         if (mappedContextId != null) {
             return mappedContextId;
         }
-        ClientContextSession primarySession = this.sessionsByContextId.get(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+        ClientContextSession primarySession = this.sessionsByContextId[ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID];
         if (primarySession != null && primarySession.connection() == connection) {
             return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
         }
@@ -352,7 +338,7 @@ public final class ClientHostRuntime {
     @Nullable
     public ClientContextSession sessionForConnection(Connection connection) {
         Integer clientContextId = this.contextIdForConnection(connection);
-        return clientContextId != null ? this.sessionsByContextId.get(clientContextId) : null;
+        return clientContextId != null ? this.sessionsByContextId[clientContextId] : null;
     }
 
     public boolean isStrictPlayerOwnership() {
@@ -533,13 +519,16 @@ public final class ClientHostRuntime {
 
     public void tagScreenOwner(@Nullable Screen screen) {
         int clientContextId = this.runtimeContextId();
-        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
+        ClientContextSession session = this.ensureSession(clientContextId, null);
         session.screenLifecycle().tagScreenOwner(screen);
     }
 
     public void ensureScreenReadyForContext(Minecraft minecraft, int clientContextId) {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
         if (session != null) {
             session.screenLifecycle().ensureScreenReady(minecraft, this, context.screen());
         }
@@ -548,14 +537,17 @@ public final class ClientHostRuntime {
     @Nullable
     public Screen screenForContext(int clientContextId) {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = ClientContextManager.isValidClientContextId(clientContextId) ? this.sessionsByContextId[clientContextId] : null;
         return session != null ? session.screenLifecycle().currentScreen(context) : context.screen();
     }
 
     public void openScreenForContext(Minecraft minecraft, int clientContextId, @Nullable Screen screen) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         Screen previousScreen = this.screenForContext(clientContextId);
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
-        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        ClientContextSession session = this.ensureSession(clientContextId, null);
         session.screenLifecycle().bindScreen(minecraft, this, context, screen);
         Screen currentScreen = session.screenLifecycle().currentScreen(context);
         this.syncMouseForControlledContext(minecraft);
@@ -565,9 +557,12 @@ public final class ClientHostRuntime {
     }
 
     public void bindScreenFromVanillaForContext(Minecraft minecraft, int clientContextId, @Nullable Screen screen) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         Screen previousScreen = this.screenForContext(clientContextId);
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
-        ClientContextSession session = this.sessionsByContextId.computeIfAbsent(clientContextId, id -> new ClientContextSession(id, null));
+        ClientContextSession session = this.ensureSession(clientContextId, null);
         session.screenLifecycle().bindScreenFromVanilla(minecraft, this, context, screen);
         Screen currentScreen = session.screenLifecycle().currentScreen(context);
         this.syncMouseForControlledContext(minecraft);
@@ -602,9 +597,13 @@ public final class ClientHostRuntime {
         if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
             return false;
         }
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
 
         ClientContextExecution.replaceContext(clientContextId, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
-        ClientContextSession session = this.sessionsByContextId.remove(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
+        this.sessionsByContextId[clientContextId] = null;
         if (session == null) {
             return false;
         }
@@ -624,7 +623,7 @@ public final class ClientHostRuntime {
         }
 
         this.recompactLayoutAfterSecondaryRemoval();
-        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextIds().size();
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextCount();
         this.refreshLayoutSensitiveRenderState(minecraft);
         if (this.presentContextCount() > 1) {
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
@@ -884,6 +883,7 @@ public final class ClientHostRuntime {
             || renderContext.mainCamera() != mainCamera
             || renderContext.itemInHandRenderer() != itemInHandRenderer
             || renderContext.presentationState() != presentationState;
+        this.bindGpuTrafficSlot(clientContextId, levelRenderer);
         renderContext.bind(gui, gameRenderer, levelRenderer, particleEngine, toast, mainCamera, itemInHandRenderer, presentationState);
         if (changed) {
             LOGGER.debug(
@@ -901,8 +901,21 @@ public final class ClientHostRuntime {
         }
     }
 
+    private void bindGpuTrafficSlot(int clientContextId, @Nullable LevelRenderer levelRenderer) {
+        if (levelRenderer instanceof GpuTrafficSlotOwner slotOwner) {
+            slotOwner.tsw$setGpuTrafficSlotId(clientContextId);
+        }
+    }
+
     List<ClientContextSession> sessionsSnapshot() {
-        return new ArrayList<>(this.sessionsByContextId.values());
+        List<ClientContextSession> sessions = new ArrayList<>();
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            ClientContextSession session = this.sessionsByContextId[clientContextId];
+            if (session != null) {
+                sessions.add(session);
+            }
+        }
+        return sessions;
     }
 
     void ensureRenderStateForContext(Minecraft minecraft, int clientContextId) {
@@ -1002,7 +1015,7 @@ public final class ClientHostRuntime {
     void clearContextRuntimeState(int clientContextId) {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
         context.clearWorldBinding();
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
         if (session != null) {
             session.screenLifecycle().clearScreen(context);
         } else {
@@ -1100,11 +1113,12 @@ public final class ClientHostRuntime {
     }
 
     private int nextSecondaryContextId() {
-        int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1;
-        while (this.sessionsByContextId.containsKey(clientContextId)) {
-            clientContextId++;
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (this.sessionsByContextId[clientContextId] == null) {
+                return clientContextId;
+            }
         }
-        return clientContextId;
+        return -1;
     }
 
     private int runtimeContextId() {
@@ -1134,10 +1148,13 @@ public final class ClientHostRuntime {
     }
 
     private boolean isPresentationContextAvailable(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
         if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
             return true;
         }
-        return this.sessionsByContextId.containsKey(clientContextId);
+        return this.sessionsByContextId[clientContextId] != null;
     }
 
     private int defaultAmbientContextId() {
@@ -1171,15 +1188,9 @@ public final class ClientHostRuntime {
     }
 
     private void resetToPrimary() {
-        List<Integer> secondaryContextIds = new ArrayList<>();
-        for (ClientContextSession session : this.sessionsByContextId.values()) {
-            if (session.isSecondary()) {
-                secondaryContextIds.add(session.clientContextId());
-            }
-        }
-
-        for (Integer clientContextId : secondaryContextIds) {
-            ClientContextSession session = this.sessionsByContextId.remove(clientContextId);
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            ClientContextSession session = this.sessionsByContextId[clientContextId];
+            this.sessionsByContextId[clientContextId] = null;
             if (session != null) {
                 session.disconnect(this);
             }
@@ -1207,7 +1218,10 @@ public final class ClientHostRuntime {
         ViewportRenderContext.end();
         int width = minecraft.getWindow().getWidth();
         int height = minecraft.getWindow().getHeight();
-        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (this.sessionsByContextId[clientContextId] == null) {
+                continue;
+            }
             this.ensureRenderStateForContext(minecraft, clientContextId);
             ClientRenderContext renderContext = this.clientContextManager.getOrCreateContext(clientContextId).renderContext();
             GameRenderer gameRenderer = renderContext.gameRenderer();
@@ -1224,7 +1238,10 @@ public final class ClientHostRuntime {
 
     private int presentContextCount() {
         int present = 0;
-        for (Integer clientContextId : this.sessionsByContextId.keySet()) {
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (this.sessionsByContextId[clientContextId] == null) {
+                continue;
+            }
             if (this.isVisibleContext(clientContextId)) {
                 present++;
             }
@@ -1233,33 +1250,103 @@ public final class ClientHostRuntime {
     }
 
     private void recompactLayoutAfterSecondaryRemoval() {
-        int sessionCount = this.sessionsByContextId.size();
-        if (sessionCount <= 1) {
-            this.manualViewportLayout = null;
-        } else if (sessionCount == 2) {
-            this.manualViewportLayout = ViewportLayout.TWO_VERTICAL;
-        } else {
-            this.manualViewportLayout = ViewportLayout.FOUR_GRID;
-        }
+        this.manualViewportLayout = this.defaultLayoutForSessionCount(this.activeSessionCount());
     }
 
     private boolean isVisibleContext(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
         if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
             return true;
         }
 
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
-        ClientContextSession session = this.sessionsByContextId.get(clientContextId);
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
         return this.isContextRenderable(clientContextId)
             || (session != null && session.connection() != null)
             || context.screen() != null;
     }
 
     private boolean isContextControllable(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
         return clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
             || context.player() != null
             || context.screen() != null;
+    }
+
+    private int activeSessionCount() {
+        int count = 0;
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (this.sessionsByContextId[clientContextId] != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int secondarySessionCount() {
+        int count = 0;
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            ClientContextSession session = this.sessionsByContextId[clientContextId];
+            if (session != null && session.isSecondary()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    @Nullable
+    private ViewportLayout defaultLayoutForSessionCount(int sessionCount) {
+        return sessionCount <= 1 ? null : ViewportLayout.forContextCount(sessionCount);
+    }
+
+    private int collectVisibleContextIds(int[] visibleContextIds) {
+        ViewportLayout layout = this.layout();
+        if (layout == ViewportLayout.SINGLE) {
+            int activeClientContextId = this.clientContextManager.getActiveClientContextId();
+            visibleContextIds[0] = this.isVisibleContext(activeClientContextId)
+                ? activeClientContextId
+                : ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+            return 1;
+        }
+
+        int visibleCount = 0;
+        int maxVisibleSlots = Math.min(layout.slots(), ClientContextManager.MAX_CLIENT_CONTEXTS);
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (this.sessionsByContextId[clientContextId] == null) {
+                continue;
+            }
+            if (!this.isVisibleContext(clientContextId)) {
+                continue;
+            }
+            visibleContextIds[visibleCount++] = clientContextId;
+            if (visibleCount >= maxVisibleSlots) {
+                break;
+            }
+        }
+
+        if (visibleCount == 0) {
+            visibleContextIds[0] = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+            return 1;
+        }
+        return visibleCount;
+    }
+
+    private ClientContextSession ensureSession(int clientContextId, @Nullable com.mojang.authlib.GameProfile profile) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            throw new IllegalArgumentException("Invalid client context id: " + clientContextId);
+        }
+
+        ClientContextSession session = this.sessionsByContextId[clientContextId];
+        if (session == null) {
+            session = new ClientContextSession(clientContextId, profile);
+            this.sessionsByContextId[clientContextId] = session;
+        }
+        return session;
     }
 
     private static String describePlayer(@Nullable LocalPlayer player) {

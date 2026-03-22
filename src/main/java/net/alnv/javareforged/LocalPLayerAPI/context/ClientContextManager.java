@@ -1,16 +1,27 @@
 package net.alnv.javareforged.LocalPLayerAPI.context;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 public final class ClientContextManager {
     public static final int PRIMARY_CLIENT_CONTEXT_ID = 0;
+    public static final int MAX_CLIENT_CONTEXTS = 4;
 
-    private final Map<Integer, ClientContext> clientContexts = new LinkedHashMap<>();
+    private final ClientContext[] clientContexts = new ClientContext[MAX_CLIENT_CONTEXTS];
     private int activeClientContextId = PRIMARY_CLIENT_CONTEXT_ID;
 
+    public ClientContextManager() {
+        for (int clientContextId = 0; clientContextId < MAX_CLIENT_CONTEXTS; clientContextId++) {
+            this.clientContexts[clientContextId] = new ClientContext(clientContextId);
+        }
+    }
+
+    public static boolean isValidClientContextId(int clientContextId) {
+        return clientContextId >= PRIMARY_CLIENT_CONTEXT_ID && clientContextId < MAX_CLIENT_CONTEXTS;
+    }
+
     public ClientContext getOrCreateContext(int clientContextId) {
-        return this.clientContexts.computeIfAbsent(clientContextId, ClientContext::new);
+        if (!isValidClientContextId(clientContextId)) {
+            throw new IllegalArgumentException("Invalid client context id: " + clientContextId);
+        }
+        return this.clientContexts[clientContextId];
     }
 
     public ClientContext getActiveContext() {
@@ -22,7 +33,9 @@ public final class ClientContextManager {
     }
 
     public void setActiveClientContextId(int clientContextId) {
+        if (!isValidClientContextId(clientContextId)) {
+            throw new IllegalArgumentException("Invalid active client context id: " + clientContextId);
+        }
         this.activeClientContextId = clientContextId;
-        this.getOrCreateContext(clientContextId);
     }
 }

@@ -6,6 +6,7 @@ import com.mojang.logging.LogUtils;
 import java.util.Locale;
 import javax.annotation.Nullable;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientContext;
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientContextManager;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientRenderContext;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientRuntimeStateAccess;
@@ -51,7 +52,15 @@ public final class ClientRuntimeDebugCommands {
         );
         event.getDispatcher().register(
             Commands.literal("tsw_context_set_active")
-                .then(Commands.argument("id", IntegerArgumentType.integer(0)).executes(ClientRuntimeDebugCommands::setActiveContext))
+                .then(
+                    Commands.argument(
+                        "id",
+                        IntegerArgumentType.integer(
+                            ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID,
+                            ClientContextManager.MAX_CLIENT_CONTEXTS - 1
+                        )
+                    ).executes(ClientRuntimeDebugCommands::setActiveContext)
+                )
         );
     }
 

@@ -2,6 +2,7 @@ package net.alnv.javareforged.mixin.multiLocalPLayer;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.blaze3d.vertex.VertexBuffer;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientContext;
@@ -11,6 +12,7 @@ import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientRuntimeStateAccess;
 import net.alnv.javareforged.LocalPLayerAPI.context.MinecraftHostBridge;
 import net.alnv.javareforged.LocalPLayerAPI.split.ClientContextFlags;
+import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficController;
 import net.alnv.javareforged.LocalPLayerAPI.split.Viewport;
 import net.alnv.javareforged.LocalPLayerAPI.split.ViewportRenderContext;
 import net.alnv.javareforged.mixin.multiLocalPLayer.MouseHandlerPositionAccessor;
@@ -147,13 +149,14 @@ public abstract class GameRendererMixin {
     )
     private void tsw$renderViewports(GameRenderer instance, DeltaTracker deltaTracker) {
         ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
-        List<Integer> visibleContextIds = runtime.visibleContextIds();
-        if (visibleContextIds.size() <= 1 || this.minecraft.getOverlay() != null) {
+        int[] visibleContextIds = runtime.visibleContextSlots();
+        if (visibleContextIds.length <= 1 || this.minecraft.getOverlay() != null) {
             instance.renderLevel(deltaTracker);
             return;
         }
 
         this.tsw$skipSingleWorldPass = true;
+        GpuTrafficController.beginFrame(visibleContextIds);
         try {
             int fullWidth = this.minecraft.getMainRenderTarget().viewWidth;
             int fullHeight = this.minecraft.getMainRenderTarget().viewHeight;
@@ -162,14 +165,27 @@ public abstract class GameRendererMixin {
                 if (viewport.isEmpty()) {
                     continue;
                 }
-                if (!runtime.isContextRenderable(clientContextId)) {
-                    this.tsw$prepareViewportForScreenOnlyPass(runtime, clientContextId, viewport);
-                    continue;
-                }
 
-                ClientContextExecution.runWithPresentationContext(this.minecraft, clientContextId, () -> this.tsw$renderLevelPass(instance, deltaTracker, clientContextId, viewport));
+                ClientContextExecution.runWithPresentationContext(this.minecraft, clientContextId, () -> {
+                    this.tsw$resetSplitRenderState();
+                    GpuTrafficController.beginSlotTurn(clientContextId);
+                    try {
+                        if (!runtime.isContextRenderable(clientContextId)) {
+                            this.tsw$prepareViewportForScreenOnlyPass(runtime, clientContextId, viewport);
+                            return;
+                        }
+
+                        this.tsw$renderLevelPass(instance, deltaTracker, clientContextId, viewport);
+                    } finally {
+                        // Run deferred uploads against a neutral GL state instead of the tail of the previous world pass.
+                        this.tsw$resetSplitRenderState();
+                        GpuTrafficController.endSlotTurn(clientContextId);
+                        this.tsw$resetSplitRenderState();
+                    }
+                });
             }
         } finally {
+            GpuTrafficController.endFrame();
             ViewportRenderContext.end();
             this.minecraft.getEntityRenderDispatcher().setLevel(runtime.primaryContext().level());
             this.minecraft.getBlockEntityRenderDispatcher().setLevel(runtime.primaryContext().level());
@@ -537,6 +553,17 @@ public abstract class GameRendererMixin {
     private void tsw$clearCurrentViewport() {
         RenderSystem.clearColor(0.0F, 0.0F, 0.0F, 1.0F);
         RenderSystem.clear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
+    }
+
+    @Unique
+    private void tsw$resetSplitRenderState() {
+        this.minecraft.getMainRenderTarget().bindWrite(true);
+        VertexBuffer.unbind();
+        RenderSystem.disableScissor();
+        RenderSystem.resetTextureMatrix();
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.disableBlend();
     }
 
     @Unique

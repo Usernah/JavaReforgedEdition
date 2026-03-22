@@ -16,6 +16,9 @@ public final class ClientContextExecution {
     }
 
     public static void beginScheduling(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         SCHEDULING_CONTEXT_ID.set(clientContextId);
     }
 
@@ -34,6 +37,9 @@ public final class ClientContextExecution {
     }
 
     public static void beginInput(Minecraft minecraft, int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         INPUT_CONTEXT_IDS.get().push(clientContextId);
         INPUT_CONTEXT_SCOPES.get().push(enterExecutionContext(minecraft, clientContextId));
     }
@@ -63,6 +69,9 @@ public final class ClientContextExecution {
     }
 
     public static Runnable wrapRunnable(Minecraft minecraft, int clientContextId, Runnable runnable) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return () -> {};
+        }
         return () -> {
             if (!isRunnableContextAvailable(minecraft, clientContextId)) {
                 return;
@@ -72,6 +81,9 @@ public final class ClientContextExecution {
     }
 
     public static void replaceContext(int fromClientContextId, int toClientContextId) {
+        if (!ClientContextManager.isValidClientContextId(fromClientContextId) || !ClientContextManager.isValidClientContextId(toClientContextId)) {
+            return;
+        }
         Integer runningContextId = RUNNING_CONTEXT_ID.get();
         if (runningContextId != null && runningContextId == fromClientContextId) {
             RUNNING_CONTEXT_ID.set(toClientContextId);
@@ -94,12 +106,18 @@ public final class ClientContextExecution {
     }
 
     public static void runWithExecutionContext(Minecraft minecraft, int clientContextId, Runnable runnable) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         try (ContextScope ignored = enterExecutionContext(minecraft, clientContextId)) {
             runnable.run();
         }
     }
 
     public static void runWithPresentationContext(Minecraft minecraft, int clientContextId, Runnable runnable) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
         try (ContextScope ignored = enterPresentationContext(minecraft, clientContextId)) {
             runnable.run();
         }
@@ -114,6 +132,9 @@ public final class ClientContextExecution {
     }
 
     private static ContextScope enterContext(Minecraft minecraft, int clientContextId, boolean applyPresentationContext) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return ContextScope.noop();
+        }
         if (!(minecraft instanceof MinecraftHostBridge hostBridge)) {
             return ContextScope.noop();
         }
@@ -139,6 +160,9 @@ public final class ClientContextExecution {
     }
 
     private static boolean isRunnableContextAvailable(Minecraft minecraft, int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return false;
+        }
         if (!(minecraft instanceof MinecraftHostBridge hostBridge)) {
             return true;
         }

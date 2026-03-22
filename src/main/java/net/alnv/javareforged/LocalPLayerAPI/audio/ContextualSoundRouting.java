@@ -140,7 +140,7 @@ public final class ContextualSoundRouting {
         if (currentContextId != null) {
             return currentContextId;
         }
-        if (runtime.visibleContextIds().size() > 1) {
+        if (runtime.visibleContextCount() > 1) {
             return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
         }
         return null;
@@ -156,7 +156,7 @@ public final class ContextualSoundRouting {
             return null;
         }
         ClientHostRuntime runtime = hostBridge.tsw$getClientHostRuntime();
-        if (runtime == null || runtime.visibleContextIds().size() <= 1) {
+        if (runtime == null || runtime.visibleContextCount() <= 1) {
             return null;
         }
         ClientContextSession session = runtime.sessionForContext(clientContextId);
@@ -168,7 +168,7 @@ public final class ContextualSoundRouting {
             return false;
         }
         ClientHostRuntime runtime = hostBridge.tsw$getClientHostRuntime();
-        return runtime != null && runtime.visibleContextIds().size() > 1;
+        return runtime != null && runtime.visibleContextCount() > 1;
     }
 
     private static boolean belongsToContext(SoundInstance sound, int clientContextId) {
