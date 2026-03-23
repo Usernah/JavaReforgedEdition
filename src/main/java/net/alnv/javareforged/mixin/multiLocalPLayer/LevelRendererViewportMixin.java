@@ -100,8 +100,12 @@ public abstract class LevelRendererViewportMixin {
             return;
         }
 
-        int width = this.minecraft.getWindow().getWidth();
-        int height = this.minecraft.getWindow().getHeight();
+        int width = this.minecraft.getMainRenderTarget().viewWidth > 0
+            ? this.minecraft.getMainRenderTarget().viewWidth
+            : this.minecraft.getWindow().getWidth();
+        int height = this.minecraft.getMainRenderTarget().viewHeight > 0
+            ? this.minecraft.getMainRenderTarget().viewHeight
+            : this.minecraft.getWindow().getHeight();
         boolean entitySizedToViewport = this.entityTarget != null && (this.entityTarget.width != width || this.entityTarget.height != height);
         boolean transparencySizedToViewport = this.translucentTarget != null
             && (this.translucentTarget.width != width || this.translucentTarget.height != height);

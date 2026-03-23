@@ -151,6 +151,7 @@ public abstract class GameRendererMixin {
         ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
         int[] visibleContextIds = runtime.visibleContextSlots();
         if (visibleContextIds.length <= 1 || this.minecraft.getOverlay() != null) {
+            runtime.publishSharedTerrainFrameState();
             instance.renderLevel(deltaTracker);
             return;
         }
@@ -158,6 +159,7 @@ public abstract class GameRendererMixin {
         this.tsw$skipSingleWorldPass = true;
         GpuTrafficController.beginFrame(visibleContextIds);
         try {
+            runtime.publishSharedTerrainFrameState();
             int fullWidth = this.minecraft.getMainRenderTarget().viewWidth;
             int fullHeight = this.minecraft.getMainRenderTarget().viewHeight;
             for (int clientContextId : visibleContextIds) {
@@ -175,7 +177,7 @@ public abstract class GameRendererMixin {
                             return;
                         }
 
-                        this.tsw$renderLevelPass(instance, deltaTracker, clientContextId, viewport);
+                        this.tsw$renderLevelPass(deltaTracker, clientContextId, viewport);
                     } finally {
                         // Run deferred uploads against a neutral GL state instead of the tail of the previous world pass.
                         this.tsw$resetSplitRenderState();
@@ -187,6 +189,7 @@ public abstract class GameRendererMixin {
         } finally {
             GpuTrafficController.endFrame();
             ViewportRenderContext.end();
+            runtime.restorePrimaryTerrainRendererLevel();
             this.minecraft.getEntityRenderDispatcher().setLevel(runtime.primaryContext().level());
             this.minecraft.getBlockEntityRenderDispatcher().setLevel(runtime.primaryContext().level());
             this.minecraft.getMainRenderTarget().bindWrite(true);
@@ -324,31 +327,73 @@ public abstract class GameRendererMixin {
     }
 
     @Unique
-    private void tsw$renderLevelPass(GameRenderer instance, DeltaTracker deltaTracker, int clientContextId, Viewport viewport) {
+    private void tsw$renderLevelPass(DeltaTracker deltaTracker, int clientContextId, Viewport viewport) {
         ViewportRenderContext.begin(this.minecraft, clientContextId, viewport);
         this.minecraft.getMainRenderTarget().bindWrite(true);
+        this.tsw$applyViewport(viewport, this.minecraft.getMainRenderTarget().viewHeight);
         this.tsw$clearCurrentViewport();
+        ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
         try {
-            ClientContext context = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime().contextManager().getOrCreateContext(clientContextId);
-            GameRenderer contextGameRenderer = context.renderContext().requireGameRenderer();
-            GameRendererStateAccessor contextRendererState = (GameRendererStateAccessor)contextGameRenderer;
-            PostChain contextPostEffect = contextRendererState.tsw$getPostEffect();
-            this.tsw$resizePostEffectForPass(contextPostEffect);
-            this.tsw$prepareContextCamera(context, deltaTracker);
-            this.minecraft.getEntityRenderDispatcher().setLevel(context.level());
-            this.minecraft.getBlockEntityRenderDispatcher().setLevel(context.level());
-            contextGameRenderer.renderLevel(deltaTracker);
-            ClientRuntimeStateAccess.levelRenderer(this.minecraft).doEntityOutline();
-            if (contextPostEffect != null && contextRendererState.tsw$getEffectActive()) {
-                RenderSystem.disableBlend();
-                RenderSystem.disableDepthTest();
-                RenderSystem.resetTextureMatrix();
-                contextPostEffect.process(deltaTracker.getGameTimeDeltaTicks());
-            }
-            this.minecraft.getMainRenderTarget().bindWrite(true);
+            ClientContext context = runtime.contextManager().getOrCreateContext(clientContextId);
+            this.tsw$renderContextViewport(runtime, context, deltaTracker, clientContextId, viewport);
         } finally {
+            runtime.captureTerrainRendererForContext(clientContextId);
             ViewportRenderContext.end();
         }
+    }
+
+    @Unique
+    private void tsw$renderContextViewport(
+        ClientHostRuntime runtime,
+        ClientContext context,
+        DeltaTracker deltaTracker,
+        int clientContextId,
+        Viewport viewport
+    ) {
+        runtime.prepareTerrainRendererForContext(clientContextId);
+        GameRenderer contextGameRenderer = context.renderContext().requireGameRenderer();
+        GameRendererStateAccessor contextRendererState = (GameRendererStateAccessor)contextGameRenderer;
+        PostChain contextPostEffect = contextRendererState.tsw$getPostEffect();
+        this.tsw$resizePostEffectForPass(contextPostEffect);
+        this.tsw$prepareContextCamera(context, deltaTracker);
+        this.tsw$bindContextRenderLevels(context);
+        this.tsw$renderContextWorld(deltaTracker, contextGameRenderer, viewport);
+        this.tsw$renderContextPostEffect(deltaTracker, contextRendererState, contextPostEffect, viewport);
+    }
+
+    @Unique
+    private void tsw$bindContextRenderLevels(ClientContext context) {
+        this.minecraft.getEntityRenderDispatcher().setLevel(context.level());
+        this.minecraft.getBlockEntityRenderDispatcher().setLevel(context.level());
+    }
+
+    @Unique
+    private void tsw$renderContextWorld(DeltaTracker deltaTracker, GameRenderer contextGameRenderer, Viewport viewport) {
+        this.minecraft.getMainRenderTarget().bindWrite(true);
+        this.tsw$applyViewport(viewport, this.minecraft.getMainRenderTarget().viewHeight);
+        contextGameRenderer.renderLevel(deltaTracker);
+        ClientRuntimeStateAccess.levelRenderer(this.minecraft).doEntityOutline();
+    }
+
+    @Unique
+    private void tsw$renderContextPostEffect(
+        DeltaTracker deltaTracker,
+        GameRendererStateAccessor contextRendererState,
+        @Nullable PostChain contextPostEffect,
+        Viewport viewport
+    ) {
+        if (contextPostEffect == null || !contextRendererState.tsw$getEffectActive()) {
+            this.minecraft.getMainRenderTarget().bindWrite(true);
+            this.tsw$applyViewport(viewport, this.minecraft.getMainRenderTarget().viewHeight);
+            return;
+        }
+
+        RenderSystem.disableBlend();
+        RenderSystem.disableDepthTest();
+        RenderSystem.resetTextureMatrix();
+        contextPostEffect.process(deltaTracker.getGameTimeDeltaTicks());
+        this.minecraft.getMainRenderTarget().bindWrite(true);
+        this.tsw$applyViewport(viewport, this.minecraft.getMainRenderTarget().viewHeight);
     }
 
     @Unique
@@ -659,8 +704,12 @@ public abstract class GameRendererMixin {
             return;
         }
 
-        int width = this.minecraft.getWindow().getWidth();
-        int height = this.minecraft.getWindow().getHeight();
+        int width = this.minecraft.getMainRenderTarget().viewWidth > 0
+            ? this.minecraft.getMainRenderTarget().viewWidth
+            : this.minecraft.getWindow().getWidth();
+        int height = this.minecraft.getMainRenderTarget().viewHeight > 0
+            ? this.minecraft.getMainRenderTarget().viewHeight
+            : this.minecraft.getWindow().getHeight();
         if (this.tsw$lastPostEffectWidth != width || this.tsw$lastPostEffectHeight != height || this.tsw$lastSizedPostEffect != postEffect) {
             this.resize(width, height);
             this.tsw$lastSizedPostEffect = postEffect;

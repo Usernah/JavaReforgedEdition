@@ -1,26 +1,42 @@
 package net.alnv.javareforged.LocalPLayerAPI.context;
 
 import com.mojang.logging.LogUtils;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 import net.alnv.javareforged.LocalPLayerAPI.screen.SplitPrimaryPauseScreen;
 import net.alnv.javareforged.LocalPLayerAPI.screen.SplitSecondaryPauseScreen;
 import net.alnv.javareforged.LocalPLayerAPI.split.ClientContextFlags;
+import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficController;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficSlotOwner;
 import net.alnv.javareforged.LocalPLayerAPI.split.SplitScreenKeys;
 import net.alnv.javareforged.LocalPLayerAPI.split.Viewport;
 import net.alnv.javareforged.LocalPLayerAPI.split.ViewportLayout;
 import net.alnv.javareforged.LocalPLayerAPI.split.ViewportRenderContext;
+import net.alnv.javareforged.LocalPLayerAPI.context.terrain.SharedTerrainBackend;
+import net.alnv.javareforged.LocalPLayerAPI.context.terrain.SharedTerrainCompileScheduler;
+import net.alnv.javareforged.LocalPLayerAPI.context.terrain.SharedTerrainSection;
+import net.alnv.javareforged.mixin.multiLocalPLayer.LevelRendererLevelAccessor;
+import net.alnv.javareforged.mixin.multiLocalPLayer.LevelRendererTerrainStateAccessor;
+import net.alnv.javareforged.mixin.multiLocalPLayer.RenderSectionStateAccessor;
 import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.PrioritizeChunkUpdates;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.components.toasts.ToastComponent;
 import net.minecraft.client.gui.screens.Screen;
@@ -33,12 +49,19 @@ import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.ItemInHandRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.RenderBuffers;
+import net.minecraft.client.renderer.ViewArea;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.client.renderer.chunk.RenderRegionCache;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.network.Connection;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.util.profiling.InactiveProfiler;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.HitResult;
 import org.slf4j.Logger;
+import net.alnv.javareforged.mixin.multiLocalPLayer.ViewAreaAccessor;
 
 public final class ClientHostRuntime {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -46,6 +69,11 @@ public final class ClientHostRuntime {
     private static final Executor DIRECT_EXECUTOR = Runnable::run;
     private final ClientContextManager clientContextManager = new ClientContextManager();
     private final ClientContextSession[] sessionsByContextId = new ClientContextSession[ClientContextManager.MAX_CLIENT_CONTEXTS];
+    private final TerrainSlotState[] terrainStateByContextId = new TerrainSlotState[ClientContextManager.MAX_CLIENT_CONTEXTS];
+    private final SharedTerrainBackend sharedTerrainBackend = new SharedTerrainBackend();
+    private final SharedTerrainCompileScheduler sharedTerrainCompileScheduler = new SharedTerrainCompileScheduler();
+    private final Queue<ChunkPos> stagedChunkLoads = new ConcurrentLinkedQueue<>();
+    private final AtomicBoolean stagedTerrainInvalidation = new AtomicBoolean();
     private final Map<Connection, Integer> contextIdsByConnection = new LinkedHashMap<>();
     private final ClientSessionRunner sessionRunner;
     @Nullable
@@ -258,6 +286,7 @@ public final class ClientHostRuntime {
 
         ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextCount();
         this.refreshLayoutSensitiveRenderState(minecraft);
+        this.primeVisibleTerrainFrontends();
         if (this.presentContextCount() > 1) {
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
         } else {
@@ -640,13 +669,23 @@ public final class ClientHostRuntime {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
         ClientLevel previousLevel = context.level();
         context.bindLevel(level);
+        this.clearSharedTerrainState(clientContextId);
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            this.sharedTerrainBackend.reset();
+            this.sharedTerrainCompileScheduler.reset();
+            this.stagedChunkLoads.clear();
+            this.stagedTerrainInvalidation.set(false);
+            for (int index = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID + 1; index < ClientContextManager.MAX_CLIENT_CONTEXTS; index++) {
+                this.clearSharedTerrainState(index);
+            }
+        }
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft != null) {
             this.ensureRenderStateForContext(minecraft, clientContextId);
         }
         ClientRenderContext renderContext = context.renderContext();
         LevelRenderer levelRenderer = renderContext.levelRenderer();
-        if (levelRenderer != null) {
+        if (levelRenderer != null && !this.isSharedTerrainRenderer(clientContextId, levelRenderer)) {
             levelRenderer.setLevel(level);
             levelRenderer.allChanged();
             levelRenderer.needsUpdate();
@@ -902,6 +941,9 @@ public final class ClientHostRuntime {
     }
 
     private void bindGpuTrafficSlot(int clientContextId, @Nullable LevelRenderer levelRenderer) {
+        if (clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
         if (levelRenderer instanceof GpuTrafficSlotOwner slotOwner) {
             slotOwner.tsw$setGpuTrafficSlotId(clientContextId);
         }
@@ -932,6 +974,8 @@ public final class ClientHostRuntime {
         SessionPresentationState presentationState = renderContext.presentationState();
         boolean createdLevelRenderer = false;
         boolean primaryContext = clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+        LevelRenderer primaryLevelRenderer = primaryRenderContext.levelRenderer();
+        boolean sharePrimaryTerrainRenderer = !primaryContext && primaryLevelRenderer != null;
 
         if (gui == null || (!primaryContext && isBorrowed(gui, primaryRenderContext.gui()))) {
             gui = new Gui(minecraft);
@@ -945,10 +989,9 @@ public final class ClientHostRuntime {
 
         boolean needsIndependentRenderStack = !primaryContext && (
             gameRenderer == null
-                || levelRenderer == null
+                || (!sharePrimaryTerrainRenderer && levelRenderer == null)
                 || itemInHandRenderer == null
                 || isBorrowed(gameRenderer, primaryRenderContext.gameRenderer())
-                || isBorrowed(levelRenderer, primaryRenderContext.levelRenderer())
                 || isBorrowed(itemInHandRenderer, primaryRenderContext.itemInHandRenderer())
         );
 
@@ -956,8 +999,14 @@ public final class ClientHostRuntime {
             RenderBuffers renderBuffers = new RenderBuffers(Math.max(1, Runtime.getRuntime().availableProcessors()));
             itemInHandRenderer = new ItemInHandRenderer(minecraft, minecraft.getEntityRenderDispatcher(), minecraft.getItemRenderer());
             gameRenderer = this.createIndependentGameRenderer(minecraft, itemInHandRenderer, renderBuffers);
-            levelRenderer = this.createIndependentLevelRenderer(minecraft, renderBuffers, context.level());
-            createdLevelRenderer = true;
+            if (sharePrimaryTerrainRenderer) {
+                levelRenderer = primaryLevelRenderer;
+            } else {
+                levelRenderer = this.createIndependentLevelRenderer(minecraft, renderBuffers, context.level());
+                createdLevelRenderer = true;
+            }
+        } else if (sharePrimaryTerrainRenderer) {
+            levelRenderer = primaryLevelRenderer;
         } else if (primaryContext && levelRenderer == null) {
             throw new IllegalStateException("TSW primary render context lost its LevelRenderer");
         }
@@ -1015,6 +1064,13 @@ public final class ClientHostRuntime {
     void clearContextRuntimeState(int clientContextId) {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
         context.clearWorldBinding();
+        this.clearSharedTerrainState(clientContextId);
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            this.sharedTerrainBackend.reset();
+            this.sharedTerrainCompileScheduler.reset();
+            this.stagedChunkLoads.clear();
+            this.stagedTerrainInvalidation.set(false);
+        }
         ClientContextSession session = this.sessionsByContextId[clientContextId];
         if (session != null) {
             session.screenLifecycle().clearScreen(context);
@@ -1023,7 +1079,7 @@ public final class ClientHostRuntime {
         }
         ClientRenderContext renderContext = context.renderContext();
         LevelRenderer levelRenderer = renderContext.levelRenderer();
-        if (levelRenderer != null) {
+        if (levelRenderer != null && !this.isSharedTerrainRenderer(clientContextId, levelRenderer)) {
             levelRenderer.setLevel(null);
             levelRenderer.allChanged();
             levelRenderer.needsUpdate();
@@ -1055,7 +1111,7 @@ public final class ClientHostRuntime {
     private LevelRenderer createIndependentLevelRenderer(Minecraft minecraft, RenderBuffers renderBuffers, @Nullable ClientLevel level) {
         LevelRenderer levelRenderer = new LevelRenderer(minecraft, minecraft.getEntityRenderDispatcher(), minecraft.getBlockEntityRenderDispatcher(), renderBuffers);
         levelRenderer.onResourceManagerReload(minecraft.getResourceManager());
-        levelRenderer.resize(minecraft.getWindow().getWidth(), minecraft.getWindow().getHeight());
+        levelRenderer.resize(this.currentMainTargetWidth(minecraft), this.currentMainTargetHeight(minecraft));
         levelRenderer.setLevel(level);
         return levelRenderer;
     }
@@ -1086,11 +1142,529 @@ public final class ClientHostRuntime {
 
         assertNotBorrowed(clientContextId, "Gui", renderContext.gui(), primaryRenderContext.gui());
         assertNotBorrowed(clientContextId, "GameRenderer", renderContext.gameRenderer(), primaryRenderContext.gameRenderer());
-        assertNotBorrowed(clientContextId, "LevelRenderer", renderContext.levelRenderer(), primaryRenderContext.levelRenderer());
+        if (!this.isSharedTerrainRenderer(clientContextId, renderContext.levelRenderer())) {
+            assertNotBorrowed(clientContextId, "LevelRenderer", renderContext.levelRenderer(), primaryRenderContext.levelRenderer());
+        }
         assertNotBorrowed(clientContextId, "ParticleEngine", renderContext.particleEngine(), primaryRenderContext.particleEngine());
         assertNotBorrowed(clientContextId, "ToastComponent", renderContext.toast(), primaryRenderContext.toast());
         assertNotBorrowed(clientContextId, "Camera", renderContext.mainCamera(), primaryRenderContext.mainCamera());
         assertNotBorrowed(clientContextId, "ItemInHandRenderer", renderContext.itemInHandRenderer(), primaryRenderContext.itemInHandRenderer());
+    }
+
+    public boolean isSharedTerrainRenderer(int clientContextId, @Nullable LevelRenderer levelRenderer) {
+        return clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && this.isPrimaryTerrainRenderer(levelRenderer);
+    }
+
+    public void prepareTerrainRendererForContext(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        LevelRenderer levelRenderer = context.renderContext().levelRenderer();
+        if (levelRenderer == null) {
+            return;
+        }
+
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID || this.isSharedTerrainRenderer(clientContextId, levelRenderer)) {
+            ((LevelRendererLevelAccessor)levelRenderer).tsw$setLevelReference(context.level());
+            boolean recreatedViewArea = this.applySharedTerrainState(clientContextId, levelRenderer);
+            this.repositionSharedTerrainForContext(context, levelRenderer);
+            if (recreatedViewArea) {
+                this.rehydrateTerrainFrontend(levelRenderer, this.sharedTerrainState(clientContextId));
+            }
+        }
+    }
+
+    public void captureTerrainRendererForContext(int clientContextId) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        LevelRenderer levelRenderer = context.renderContext().levelRenderer();
+        if (levelRenderer == null) {
+            return;
+        }
+
+        if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID || this.isSharedTerrainRenderer(clientContextId, levelRenderer)) {
+            this.captureSharedTerrainState(clientContextId, levelRenderer);
+        }
+    }
+
+    public void restorePrimaryTerrainRendererLevel() {
+        this.prepareTerrainRendererForContext(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+    }
+
+    public SharedTerrainBackend sharedTerrainBackend() {
+        return this.sharedTerrainBackend;
+    }
+
+    public void publishSharedTerrainFrameState() {
+        GpuTrafficController.drainSharedTerrainUploads();
+
+        boolean invalidateViews = this.stagedTerrainInvalidation.getAndSet(false);
+        if (invalidateViews) {
+            this.invalidateAllTerrainViews();
+        }
+
+        ChunkPos chunkPos;
+        while ((chunkPos = this.stagedChunkLoads.poll()) != null) {
+            for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+                TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+                if (state != null && state.hasAttachedTerrainFrontend()) {
+                    state.sectionOcclusionGraph.onChunkLoaded(chunkPos);
+                }
+            }
+        }
+
+        for (SharedTerrainBackend.StagedCompiledSection stagedCompiledSection : this.sharedTerrainBackend.publishStagedCompiles()) {
+            this.sharedTerrainCompileScheduler.markCompiled(stagedCompiledSection.sectionKey(), stagedCompiledSection.revision());
+            SharedTerrainSection sharedSection = this.sharedTerrainBackend.find(stagedCompiledSection.sectionKey());
+            for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+                TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+                if (state == null || sharedSection == null) {
+                    continue;
+                }
+
+                SectionRenderDispatcher.RenderSection renderSection = this.renderSectionForKey(state.viewArea(), stagedCompiledSection.sectionKey());
+                if (renderSection != null) {
+                    renderSection.compiled.set(sharedSection.compiledSection());
+                    state.sectionOcclusionGraph.onSectionCompiled(renderSection);
+                }
+            }
+        }
+    }
+
+    public boolean shouldUseSharedTerrainCompileScheduler(@Nullable LevelRenderer levelRenderer) {
+        return this.isPrimaryTerrainRenderer(levelRenderer);
+    }
+
+    public void ensureSharedTerrainVisibleSections(LevelRenderer levelRenderer, int clientContextId) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer) || !ClientContextManager.isValidClientContextId(clientContextId)) {
+            return;
+        }
+
+        LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = accessor.tsw$getVisibleSections();
+        TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+        if (state == null) {
+            return;
+        }
+
+        if (!visibleSections.isEmpty()) {
+            return;
+        }
+        this.populateVisibleSectionsFallback(state, visibleSections);
+    }
+
+    public void compileSharedTerrainSections(LevelRenderer levelRenderer) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+
+        LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
+        SectionRenderDispatcher dispatcher = accessor.tsw$getSectionRenderDispatcher();
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = accessor.tsw$getVisibleSections();
+        if (visibleSections.isEmpty()) {
+            this.populateVisibleSectionsFallback(this.sharedTerrainState(ClientContextExecution.currentContextId() != null
+                ? ClientContextExecution.currentContextId()
+                : ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID), visibleSections);
+        }
+        if (dispatcher == null || visibleSections.isEmpty()) {
+            return;
+        }
+
+        dispatcher.uploadAllPendingUploads();
+
+        List<SharedTerrainCompileCandidate> candidates = new ArrayList<>(visibleSections.size());
+        for (SectionRenderDispatcher.RenderSection renderSection : visibleSections) {
+            if (!renderSection.isDirty()) {
+                continue;
+            }
+
+            long sectionKey = sectionKey(renderSection.getOrigin());
+            SharedTerrainSection sharedSection = this.sharedTerrainBackend.section(sectionKey);
+            if (sharedSection.dirtyRevision() == 0L && sharedSection.compiledData() == null) {
+                sharedSection = this.sharedTerrainBackend.markDirty(sectionKey, renderSection.isDirtyFromPlayer());
+                this.sharedTerrainCompileScheduler.markDirty(sharedSection.sectionKey(), sharedSection.dirtyRevision());
+            }
+            if (!sharedSection.isDirty()) {
+                continue;
+            }
+
+            long dirtyRevision = sharedSection.dirtyRevision();
+            if (!this.sharedTerrainCompileScheduler.isPending(sectionKey, dirtyRevision)) {
+                continue;
+            }
+
+            double nearestDistanceSqr = this.minTerrainAnchorDistanceSqr(renderSection.getOrigin());
+            boolean prioritize = this.shouldPrioritizeTerrainSection(renderSection, nearestDistanceSqr);
+            candidates.add(new SharedTerrainCompileCandidate(renderSection, sectionKey, dirtyRevision, nearestDistanceSqr, prioritize));
+        }
+
+        if (candidates.isEmpty()) {
+            return;
+        }
+
+        candidates.sort(
+            Comparator.comparing(SharedTerrainCompileCandidate::prioritize).reversed()
+                .thenComparingDouble(SharedTerrainCompileCandidate::nearestDistanceSqr)
+        );
+
+        RenderRegionCache renderRegionCache = new RenderRegionCache();
+        int budget = this.sharedTerrainCompileBudget();
+        int compiledCount = 0;
+        for (SharedTerrainCompileCandidate candidate : candidates) {
+            if (compiledCount >= budget) {
+                break;
+            }
+            if (!this.sharedTerrainCompileScheduler.beginCompile(candidate.sectionKey(), candidate.dirtyRevision())) {
+                continue;
+            }
+
+            dispatcher.rebuildSectionSync(candidate.renderSection(), renderRegionCache);
+            candidate.renderSection().setNotDirty();
+            compiledCount++;
+        }
+    }
+
+    public void onSharedTerrainSectionCompiled(LevelRenderer levelRenderer, SectionRenderDispatcher.RenderSection renderSection) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+
+        SharedTerrainBackend.StagedCompiledSection stagedCompiledSection = this.sharedTerrainBackend.stageCompiled(
+            sectionKey(renderSection.getOrigin()),
+            renderSection.compiled.get()
+        );
+        this.sharedTerrainCompileScheduler.markCompiled(stagedCompiledSection.sectionKey(), stagedCompiledSection.revision());
+    }
+
+    public void onSharedTerrainSectionDirty(LevelRenderer levelRenderer, int sectionX, int sectionY, int sectionZ, boolean reRenderOnMainThread) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+
+        SharedTerrainSection section = this.sharedTerrainBackend.markDirty(SectionPos.asLong(sectionX, sectionY, sectionZ), reRenderOnMainThread);
+        this.sharedTerrainCompileScheduler.markDirty(section.sectionKey(), section.dirtyRevision());
+    }
+
+    public void onSharedTerrainChunkLoaded(LevelRenderer levelRenderer, ChunkPos chunkPos) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+
+        ClientLevel level = ((LevelRendererLevelAccessor)levelRenderer).tsw$getLevelReference();
+        if (level != null) {
+            for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+                SharedTerrainSection section = this.sharedTerrainBackend.markDirty(SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z), false);
+                this.sharedTerrainCompileScheduler.markDirty(section.sectionKey(), section.dirtyRevision());
+            }
+        }
+        this.stagedChunkLoads.add(chunkPos);
+    }
+
+    public void invalidateSharedTerrainViews(LevelRenderer levelRenderer) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+
+        this.stagedTerrainInvalidation.set(true);
+    }
+
+    private void invalidateAllTerrainViews() {
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+            if (state != null) {
+                state.sectionOcclusionGraph.invalidate();
+            }
+        }
+    }
+
+    private boolean isPrimaryTerrainRenderer(@Nullable LevelRenderer levelRenderer) {
+        LevelRenderer primaryLevelRenderer = this.primaryContext().renderContext().levelRenderer();
+        return levelRenderer != null && primaryLevelRenderer != null && levelRenderer == primaryLevelRenderer;
+    }
+
+    private boolean applySharedTerrainState(int clientContextId, LevelRenderer levelRenderer) {
+        TerrainSlotState state = this.sharedTerrainState(clientContextId);
+        LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
+        SectionRenderDispatcher dispatcher = accessor.tsw$getSectionRenderDispatcher();
+        ClientLevel level = ((LevelRendererLevelAccessor)levelRenderer).tsw$getLevelReference();
+        boolean recreatedViewArea = false;
+        if (dispatcher != null && level != null) {
+            recreatedViewArea = state.ensureViewArea(levelRenderer, dispatcher, level, this.sharedTerrainViewDistance());
+            accessor.tsw$setViewArea(state.viewArea());
+        }
+        accessor.tsw$setSectionOcclusionGraph(state.sectionOcclusionGraph);
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = accessor.tsw$getVisibleSections();
+        visibleSections.clear();
+        visibleSections.addAll(state.visibleSections);
+        accessor.tsw$setLastCameraSectionX(state.lastCameraSectionX);
+        accessor.tsw$setLastCameraSectionY(state.lastCameraSectionY);
+        accessor.tsw$setLastCameraSectionZ(state.lastCameraSectionZ);
+        accessor.tsw$setPrevCamX(state.prevCamX);
+        accessor.tsw$setPrevCamY(state.prevCamY);
+        accessor.tsw$setPrevCamZ(state.prevCamZ);
+        accessor.tsw$setPrevCamRotX(state.prevCamRotX);
+        accessor.tsw$setPrevCamRotY(state.prevCamRotY);
+        accessor.tsw$setXTransparentOld(state.xTransparentOld);
+        accessor.tsw$setYTransparentOld(state.yTransparentOld);
+        accessor.tsw$setZTransparentOld(state.zTransparentOld);
+        accessor.tsw$setGenerateClouds(state.generateClouds);
+        accessor.tsw$setPrevCloudX(state.prevCloudX);
+        accessor.tsw$setPrevCloudY(state.prevCloudY);
+        accessor.tsw$setPrevCloudZ(state.prevCloudZ);
+        accessor.tsw$setPrevCloudColor(state.prevCloudColor);
+        accessor.tsw$setPrevCloudsType(state.prevCloudsType);
+        accessor.tsw$setCloudBuffer(state.cloudBuffer);
+        return recreatedViewArea;
+    }
+
+    private void captureSharedTerrainState(int clientContextId, LevelRenderer levelRenderer) {
+        TerrainSlotState state = this.sharedTerrainState(clientContextId);
+        LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
+        state.sectionOcclusionGraph = accessor.tsw$getSectionOcclusionGraph();
+        state.visibleSections.clear();
+        state.visibleSections.addAll(accessor.tsw$getVisibleSections());
+        state.lastCameraSectionX = accessor.tsw$getLastCameraSectionX();
+        state.lastCameraSectionY = accessor.tsw$getLastCameraSectionY();
+        state.lastCameraSectionZ = accessor.tsw$getLastCameraSectionZ();
+        state.prevCamX = accessor.tsw$getPrevCamX();
+        state.prevCamY = accessor.tsw$getPrevCamY();
+        state.prevCamZ = accessor.tsw$getPrevCamZ();
+        state.prevCamRotX = accessor.tsw$getPrevCamRotX();
+        state.prevCamRotY = accessor.tsw$getPrevCamRotY();
+        state.xTransparentOld = accessor.tsw$getXTransparentOld();
+        state.yTransparentOld = accessor.tsw$getYTransparentOld();
+        state.zTransparentOld = accessor.tsw$getZTransparentOld();
+        state.generateClouds = accessor.tsw$getGenerateClouds();
+        state.prevCloudX = accessor.tsw$getPrevCloudX();
+        state.prevCloudY = accessor.tsw$getPrevCloudY();
+        state.prevCloudZ = accessor.tsw$getPrevCloudZ();
+        state.prevCloudColor = accessor.tsw$getPrevCloudColor();
+        state.prevCloudsType = accessor.tsw$getPrevCloudsType();
+        state.cloudBuffer = accessor.tsw$getCloudBuffer();
+    }
+
+    private TerrainSlotState sharedTerrainState(int clientContextId) {
+        TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+        if (state == null) {
+            state = new TerrainSlotState();
+            this.terrainStateByContextId[clientContextId] = state;
+        }
+        return state;
+    }
+
+    private void repositionSharedTerrainForContext(ClientContext context, LevelRenderer levelRenderer) {
+        ViewArea viewArea = this.sharedTerrainState(context.clientContextId()).viewArea();
+        Entity terrainAnchor = context.cameraEntity() != null ? context.cameraEntity() : context.player();
+        if (viewArea == null || terrainAnchor == null) {
+            return;
+        }
+
+        viewArea.repositionCamera(terrainAnchor.getX(), terrainAnchor.getZ());
+    }
+
+    private void rehydrateTerrainFrontend(LevelRenderer levelRenderer, TerrainSlotState state) {
+        ViewArea viewArea = state.viewArea();
+        if (viewArea == null) {
+            return;
+        }
+
+        SectionRenderDispatcher.RenderSection[] renderSections = ((ViewAreaAccessor)viewArea).tsw$getSections();
+        Set<Long> loadedChunks = new HashSet<>();
+        state.visibleSections.clear();
+        for (SectionRenderDispatcher.RenderSection renderSection : renderSections) {
+            long sectionKey = sectionKey(renderSection.getOrigin());
+            SharedTerrainSection sharedSection = this.sharedTerrainBackend.find(sectionKey);
+            if (sharedSection == null) {
+                continue;
+            }
+
+            renderSection.compiled.set(sharedSection.compiledSection());
+            RenderSectionStateAccessor accessor = (RenderSectionStateAccessor)renderSection;
+            accessor.tsw$setDirtyFlag(sharedSection.isDirty());
+            accessor.tsw$setPlayerChanged(sharedSection.isDirtyFromPlayer());
+            if (sharedSection.compiledData() != null) {
+                loadedChunks.add(ChunkPos.asLong(SectionPos.x(sectionKey), SectionPos.z(sectionKey)));
+            }
+        }
+
+        for (long chunkKey : loadedChunks) {
+            state.sectionOcclusionGraph.onChunkLoaded(new ChunkPos(ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey)));
+        }
+
+        for (SectionRenderDispatcher.RenderSection renderSection : renderSections) {
+            long sectionKey = sectionKey(renderSection.getOrigin());
+            SharedTerrainSection sharedSection = this.sharedTerrainBackend.find(sectionKey);
+            if (sharedSection == null || sharedSection.compiledData() == null) {
+                continue;
+            }
+
+            state.sectionOcclusionGraph.onSectionCompiled(renderSection);
+        }
+
+        LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = accessor.tsw$getVisibleSections();
+        visibleSections.clear();
+        this.populateVisibleSectionsFallback(state, visibleSections);
+    }
+
+    private void populateVisibleSectionsFallback(
+        TerrainSlotState state,
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> destination
+    ) {
+        ViewArea viewArea = state.viewArea();
+        if (viewArea == null) {
+            return;
+        }
+
+        state.visibleSections.clear();
+        destination.clear();
+        for (SectionRenderDispatcher.RenderSection renderSection : ((ViewAreaAccessor)viewArea).tsw$getSections()) {
+            SharedTerrainSection sharedSection = this.sharedTerrainBackend.find(sectionKey(renderSection.getOrigin()));
+            if (sharedSection == null || sharedSection.compiledData() == null) {
+                continue;
+            }
+
+            SectionRenderDispatcher.CompiledSection compiledSection = sharedSection.compiledSection();
+            if (compiledSection.hasNoRenderableLayers() && compiledSection.getRenderableBlockEntities().isEmpty()) {
+                continue;
+            }
+
+            state.visibleSections.add(renderSection);
+            destination.add(renderSection);
+        }
+    }
+
+    private void clearSharedTerrainState(int clientContextId) {
+        TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+        if (state != null) {
+            state.dispose();
+            this.terrainStateByContextId[clientContextId] = null;
+        }
+    }
+
+    private void resetSharedTerrainFrontendState() {
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            TerrainSlotState state = this.terrainStateByContextId[clientContextId];
+            if (state != null) {
+                state.resetAfterWindowResize();
+            }
+        }
+        this.stagedTerrainInvalidation.set(true);
+    }
+
+    private void primeVisibleTerrainFrontends() {
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (!this.isVisibleContext(clientContextId) || !this.isContextRenderable(clientContextId)) {
+                continue;
+            }
+
+            this.prepareTerrainRendererForContext(clientContextId);
+            this.captureTerrainRendererForContext(clientContextId);
+        }
+        this.restorePrimaryTerrainRendererLevel();
+    }
+
+    private static long sectionKey(BlockPos origin) {
+        return SectionPos.asLong(
+            SectionPos.blockToSectionCoord(origin.getX()),
+            SectionPos.blockToSectionCoord(origin.getY()),
+            SectionPos.blockToSectionCoord(origin.getZ())
+        );
+    }
+
+    private double minTerrainAnchorDistanceSqr(BlockPos origin) {
+        double centerX = origin.getX() + 8.0;
+        double centerY = origin.getY() + 8.0;
+        double centerZ = origin.getZ() + 8.0;
+        double nearest = Double.MAX_VALUE;
+
+        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
+            if (!this.isContextRenderable(clientContextId)) {
+                continue;
+            }
+
+            ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+            Entity terrainAnchor = context.cameraEntity() != null ? context.cameraEntity() : context.player();
+            if (terrainAnchor == null || terrainAnchor.isRemoved()) {
+                continue;
+            }
+
+            double dx = centerX - terrainAnchor.getX();
+            double dy = centerY - terrainAnchor.getY();
+            double dz = centerZ - terrainAnchor.getZ();
+            nearest = Math.min(nearest, dx * dx + dy * dy + dz * dz);
+        }
+
+        return nearest;
+    }
+
+    private boolean shouldPrioritizeTerrainSection(SectionRenderDispatcher.RenderSection renderSection, double nearestDistanceSqr) {
+        PrioritizeChunkUpdates prioritizeChunkUpdates = Minecraft.getInstance().options.prioritizeChunkUpdates().get();
+        if (prioritizeChunkUpdates == PrioritizeChunkUpdates.PLAYER_AFFECTED) {
+            return renderSection.isDirtyFromPlayer();
+        }
+        if (prioritizeChunkUpdates == PrioritizeChunkUpdates.NEARBY) {
+            return renderSection.isDirtyFromPlayer() || nearestDistanceSqr < 768.0;
+        }
+        return false;
+    }
+
+    private int sharedTerrainCompileBudget() {
+        int visibleContexts = Math.max(1, this.visibleContextCount());
+        return Math.max(2, 8 / visibleContexts);
+    }
+
+    private int sharedTerrainViewDistance() {
+        int baseViewDistance = Minecraft.getInstance().options.getEffectiveRenderDistance();
+        int visibleContexts = Math.max(1, this.visibleContextCount());
+        if (visibleContexts <= 1) {
+            return baseViewDistance;
+        }
+
+        return Math.max(4, (int)Math.round(baseViewDistance / Math.sqrt(visibleContexts)));
+    }
+
+    @Nullable
+    private SectionRenderDispatcher.RenderSection renderSectionForKey(@Nullable ViewArea viewArea, long sectionKey) {
+        if (viewArea == null) {
+            return null;
+        }
+
+        int sectionX = SectionPos.x(sectionKey);
+        int sectionY = SectionPos.y(sectionKey);
+        int sectionZ = SectionPos.z(sectionKey);
+        int minSectionY = viewArea.getLevelHeightAccessor().getMinSection();
+        ViewAreaAccessor accessor = (ViewAreaAccessor)viewArea;
+        int yIndex = sectionY - minSectionY;
+        if (yIndex < 0 || yIndex >= accessor.tsw$getSectionGridSizeY()) {
+            return null;
+        }
+
+        int xIndex = Math.floorMod(sectionX, accessor.tsw$getSectionGridSizeX());
+        int zIndex = Math.floorMod(sectionZ, accessor.tsw$getSectionGridSizeZ());
+        SectionRenderDispatcher.RenderSection renderSection = accessor.tsw$getSections()[
+            (zIndex * accessor.tsw$getSectionGridSizeY() + yIndex) * accessor.tsw$getSectionGridSizeX() + xIndex
+        ];
+        BlockPos origin = renderSection.getOrigin();
+        return SectionPos.blockToSectionCoord(origin.getX()) == sectionX
+                && SectionPos.blockToSectionCoord(origin.getY()) == sectionY
+                && SectionPos.blockToSectionCoord(origin.getZ()) == sectionZ
+            ? renderSection
+            : null;
+    }
+
+    private record SharedTerrainCompileCandidate(
+        SectionRenderDispatcher.RenderSection renderSection,
+        long sectionKey,
+        long dirtyRevision,
+        double nearestDistanceSqr,
+        boolean prioritize
+    ) {
     }
 
     private static void assertNotBorrowed(int clientContextId, String label, @Nullable Object candidate, @Nullable Object primaryObject) {
@@ -1207,6 +1781,7 @@ public final class ClientHostRuntime {
         if (minecraft != null) {
             this.appliedPresentationContextId = null;
             this.refreshLayoutSensitiveRenderState(minecraft);
+            this.primeVisibleTerrainFrontends();
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
         } else {
             this.appliedPresentationContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
@@ -1216,8 +1791,9 @@ public final class ClientHostRuntime {
     private void refreshLayoutSensitiveRenderState(Minecraft minecraft) {
         ViewportRenderContext.endGuiPass();
         ViewportRenderContext.end();
-        int width = minecraft.getWindow().getWidth();
-        int height = minecraft.getWindow().getHeight();
+        int width = this.currentMainTargetWidth(minecraft);
+        int height = this.currentMainTargetHeight(minecraft);
+        Map<LevelRenderer, Boolean> resizedTerrainRenderers = new IdentityHashMap<>();
         for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
             if (this.sessionsByContextId[clientContextId] == null) {
                 continue;
@@ -1229,11 +1805,30 @@ public final class ClientHostRuntime {
                 gameRenderer.resize(width, height);
             }
             LevelRenderer levelRenderer = renderContext.levelRenderer();
-            if (levelRenderer != null) {
+            if (levelRenderer != null && resizedTerrainRenderers.put(levelRenderer, Boolean.TRUE) == null) {
                 levelRenderer.resize(width, height);
                 levelRenderer.needsUpdate();
             }
         }
+        this.resetSharedTerrainFrontendState();
+        this.restorePrimaryTerrainRendererLevel();
+    }
+
+    private int currentMainTargetWidth(Minecraft minecraft) {
+        int width = minecraft.getMainRenderTarget().viewWidth;
+        return width > 0 ? width : minecraft.getWindow().getWidth();
+    }
+
+    private int currentMainTargetHeight(Minecraft minecraft) {
+        int height = minecraft.getMainRenderTarget().viewHeight;
+        return height > 0 ? height : minecraft.getWindow().getHeight();
+    }
+
+    public void handleWindowResize(Minecraft minecraft) {
+        int visibleContextCount = this.visibleContextCount();
+        ClientContextFlags.VISIBLE_CONTEXT_COUNT = visibleContextCount;
+        this.refreshLayoutSensitiveRenderState(minecraft);
+        this.primeVisibleTerrainFrontends();
     }
 
     private int presentContextCount() {

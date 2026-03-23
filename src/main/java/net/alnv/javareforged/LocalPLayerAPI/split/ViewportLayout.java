@@ -33,36 +33,38 @@ public enum ViewportLayout {
     }
 
     public Viewport viewportFor(int index, int width, int height) {
+        int splitWidth = width - (width & 1);
+        int splitHeight = height - (height & 1);
         return switch (this) {
             case SINGLE -> index == 0 ? Viewport.full(width, height) : new Viewport(0, 0, 0, 0);
             case TWO_VERTICAL -> switch (index) {
-                case 0 -> new Viewport(0, 0, width / 2, height);
-                case 1 -> new Viewport(width / 2, 0, width - (width / 2), height);
+                case 0 -> new Viewport(0, 0, splitWidth / 2, height);
+                case 1 -> new Viewport(splitWidth / 2, 0, splitWidth / 2, height);
                 default -> new Viewport(0, 0, 0, 0);
             };
             case TWO_HORIZONTAL -> switch (index) {
-                case 0 -> new Viewport(0, 0, width, height / 2);
-                case 1 -> new Viewport(0, height / 2, width, height - (height / 2));
+                case 0 -> new Viewport(0, 0, width, splitHeight / 2);
+                case 1 -> new Viewport(0, splitHeight / 2, width, splitHeight / 2);
                 default -> new Viewport(0, 0, 0, 0);
             };
             case THREE_GRID -> {
-                int halfWidth = width / 2;
-                int halfHeight = height / 2;
+                int halfWidth = splitWidth / 2;
+                int halfHeight = splitHeight / 2;
                 yield switch (index) {
                     case 0 -> new Viewport(0, 0, halfWidth, halfHeight);
-                    case 1 -> new Viewport(halfWidth, 0, width - halfWidth, halfHeight);
-                    case 2 -> new Viewport(0, halfHeight, halfWidth, height - halfHeight);
+                    case 1 -> new Viewport(halfWidth, 0, halfWidth, halfHeight);
+                    case 2 -> new Viewport(0, halfHeight, halfWidth, halfHeight);
                     default -> new Viewport(0, 0, 0, 0);
                 };
             }
             case FOUR_GRID -> {
-                int halfWidth = width / 2;
-                int halfHeight = height / 2;
+                int halfWidth = splitWidth / 2;
+                int halfHeight = splitHeight / 2;
                 yield switch (index) {
                     case 0 -> new Viewport(0, 0, halfWidth, halfHeight);
-                    case 1 -> new Viewport(halfWidth, 0, width - halfWidth, halfHeight);
-                    case 2 -> new Viewport(0, halfHeight, halfWidth, height - halfHeight);
-                    case 3 -> new Viewport(halfWidth, halfHeight, width - halfWidth, height - halfHeight);
+                    case 1 -> new Viewport(halfWidth, 0, halfWidth, halfHeight);
+                    case 2 -> new Viewport(0, halfHeight, halfWidth, halfHeight);
+                    case 3 -> new Viewport(halfWidth, halfHeight, halfWidth, halfHeight);
                     default -> new Viewport(0, 0, 0, 0);
                 };
             }

@@ -9,6 +9,7 @@ import net.alnv.javareforged.LocalPLayerAPI.context.ClientContextManager;
 
 public final class GpuTrafficController {
     private static final SlotQueues[] SLOT_QUEUES = new SlotQueues[ClientContextManager.MAX_CLIENT_CONTEXTS];
+    private static final ConcurrentLinkedQueue<QueuedCommand> SHARED_TERRAIN_UPLOAD_QUEUE = new ConcurrentLinkedQueue<>();
     private static final AtomicInteger[] PENDING_STAGE_COUNTS = new AtomicInteger[GpuTrafficStage.values().length];
     private static final boolean[] VISIBLE_SLOTS = new boolean[ClientContextManager.MAX_CLIENT_CONTEXTS];
     private static final ThreadLocal<Integer> ACTIVE_SLOT = new ThreadLocal<>();
@@ -155,6 +156,20 @@ public final class GpuTrafficController {
         return future;
     }
 
+    public static CompletableFuture<Void> enqueueSharedTerrainUpload(GpuTrafficStage stage, Object owner, Runnable action) {
+        Objects.requireNonNull(stage, "stage");
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(action, "action");
+        if (!isUploadStage(stage)) {
+            throw new IllegalArgumentException("Shared terrain queue only supports upload stages: " + stage);
+        }
+
+        CompletableFuture<Void> future = new CompletableFuture<>();
+        SHARED_TERRAIN_UPLOAD_QUEUE.add(new QueuedCommand(stage, owner, action, future));
+        incrementStage(stage);
+        return future;
+    }
+
     public static void drainCurrentSlotUploads() {
         Integer activeSlot = ACTIVE_SLOT.get();
         if (activeSlot == null) {
@@ -193,10 +208,30 @@ public final class GpuTrafficController {
         }
     }
 
+    public static void drainSharedTerrainUploads() {
+        QueuedCommand command;
+        while ((command = SHARED_TERRAIN_UPLOAD_QUEUE.poll()) != null) {
+            decrementStage(command.stage);
+            runCommand(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID, command.stage, command);
+        }
+    }
+
     public static void cancelOwner(Object owner) {
         if (owner == null) {
             return;
         }
+
+        SHARED_TERRAIN_UPLOAD_QUEUE.removeIf(command -> {
+            if (command.owner != owner) {
+                return false;
+            }
+
+            decrementStage(command.stage);
+            if (command.future != null) {
+                command.future.complete(null);
+            }
+            return true;
+        });
 
         for (SlotQueues slotQueues : SLOT_QUEUES) {
             ConcurrentLinkedQueue<QueuedCommand> uploadQueue = slotQueues.uploadQueue();
@@ -360,6 +395,14 @@ public final class GpuTrafficController {
         }
 
         int pending = 0;
+        if (containsUploadStage(stages)) {
+            for (QueuedCommand command : SHARED_TERRAIN_UPLOAD_QUEUE) {
+                if (command.owner == owner && matchesAnyStage(command.stage, stages)) {
+                    pending++;
+                }
+            }
+        }
+
         for (SlotQueues slotQueues : SLOT_QUEUES) {
             if (containsUploadStage(stages)) {
                 for (QueuedCommand command : slotQueues.uploadQueue()) {

@@ -33,6 +33,10 @@
     "multiLocalPLayer.ItemInHandRendererStateAccessor",
     "multiLocalPLayer.KeyboardHandlerMixin",
     "multiLocalPLayer.LevelRendererGpuStateMixin",
+    "multiLocalPLayer.LevelRendererContextAccessMixin",
+    "multiLocalPLayer.LevelRendererLevelAccessor",
+    "multiLocalPLayer.LevelRendererSharedTerrainBackendMixin",
+    "multiLocalPLayer.LevelRendererTerrainStateAccessor",
     "multiLocalPLayer.LevelRendererGpuTrafficInvoker",
     "multiLocalPLayer.LevelRendererGpuTrafficMixin",
     "multiLocalPLayer.LevelRendererViewportMixin",
@@ -44,6 +48,8 @@
     "multiLocalPLayer.MultiPlayerGameModeMixin",
     "multiLocalPLayer.ParticleEngineAccessor",
     "multiLocalPLayer.PostPassViewportMixin",
+    "multiLocalPLayer.RenderSectionSharedTerrainMixin",
+    "multiLocalPLayer.RenderSectionStateAccessor",
     "multiLocalPLayer.RenderTargetViewportMixin",
     "multiLocalPLayer.ScreenAccessor",
     "multiLocalPLayer.ScreenMixin",
@@ -53,6 +59,7 @@
     "multiLocalPLayer.SoundEngineActiveSoundsAccessor",
     "multiLocalPLayer.SoundManagerContextMixin",
     "multiLocalPLayer.SoundManagerEngineAccessor",
+    "multiLocalPLayer.ViewAreaAccessor",
     "multiLocalPLayer.WindowViewportMixin"
   ],
   "injectors": {

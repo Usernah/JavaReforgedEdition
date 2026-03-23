@@ -99,7 +99,10 @@ final class ClientSessionRunner {
             }
 
             this.tickPresentationState(context);
-            levelRenderer.tick();
+            if (!this.runtime.isSharedTerrainRenderer(session.clientContextId(), levelRenderer)) {
+                this.runtime.prepareTerrainRendererForContext(session.clientContextId());
+                levelRenderer.tick();
+            }
             level.tickEntities();
 
             BooleanSupplier hasTimeLeft = () -> true;
@@ -164,6 +167,12 @@ final class ClientSessionRunner {
         if (levelRenderer == null) {
             session.bindRenderLevel(null);
             session.setRendererInitialized(false);
+            return;
+        }
+
+        if (this.runtime.isSharedTerrainRenderer(session.clientContextId(), levelRenderer)) {
+            session.bindRenderLevel(level);
+            session.setRendererInitialized(level != null);
             return;
         }
 

@@ -5,10 +5,12 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
-import net.alnv.javareforged.LocalPLayerAPI.context.ClientContextManager;
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
+import net.alnv.javareforged.LocalPLayerAPI.context.MinecraftHostBridge;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficController;
-import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficSlotOwner;
+import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficContextResolver;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficStage;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.SectionBufferBuilderPool;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
@@ -38,6 +40,10 @@ public abstract class SectionRenderDispatcherMixin {
      */
     @Overwrite
     public void uploadAllPendingUploads() {
+        if (this.tsw$usesSharedTerrainUploadQueue()) {
+            return;
+        }
+
         if (GpuTrafficController.shouldDeferChunkUploads()) {
             return;
         }
@@ -53,6 +59,19 @@ public abstract class SectionRenderDispatcherMixin {
     public CompletableFuture<Void> uploadSectionLayer(MeshData meshData, VertexBuffer vertexBuffer) {
         if (this.closed) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        if (this.tsw$usesSharedTerrainUploadQueue()) {
+            return GpuTrafficController.enqueueSharedTerrainUpload(GpuTrafficStage.SECTION_UPLOAD, this, () -> {
+                if (vertexBuffer.isInvalid()) {
+                    meshData.close();
+                    return;
+                }
+
+                vertexBuffer.bind();
+                vertexBuffer.upload(meshData);
+                VertexBuffer.unbind();
+            });
         }
 
         return GpuTrafficController.enqueueFuture(this.tsw$slotId(), GpuTrafficStage.SECTION_UPLOAD, this, () -> {
@@ -75,6 +94,19 @@ public abstract class SectionRenderDispatcherMixin {
     public CompletableFuture<Void> uploadSectionIndexBuffer(ByteBufferBuilder.Result result, VertexBuffer vertexBuffer) {
         if (this.closed) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        if (this.tsw$usesSharedTerrainUploadQueue()) {
+            return GpuTrafficController.enqueueSharedTerrainUpload(GpuTrafficStage.SECTION_INDEX_UPLOAD, this, () -> {
+                if (vertexBuffer.isInvalid()) {
+                    result.close();
+                    return;
+                }
+
+                vertexBuffer.bind();
+                vertexBuffer.uploadIndexBuffer(result);
+                VertexBuffer.unbind();
+            });
         }
 
         return GpuTrafficController.enqueueFuture(this.tsw$slotId(), GpuTrafficStage.SECTION_INDEX_UPLOAD, this, () -> {
@@ -129,9 +161,21 @@ public abstract class SectionRenderDispatcherMixin {
 
     private int tsw$slotId() {
         LevelRenderer levelRenderer = ((SectionRenderDispatcherStateAccessor)this).tsw$getRenderer();
-        if (levelRenderer instanceof GpuTrafficSlotOwner slotOwner) {
-            return slotOwner.tsw$getGpuTrafficSlotId();
+        return GpuTrafficContextResolver.resolveClientContextId(levelRenderer);
+    }
+
+    private boolean tsw$usesSharedTerrainUploadQueue() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!(minecraft instanceof MinecraftHostBridge hostBridge)) {
+            return false;
         }
-        return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+
+        ClientHostRuntime runtime = hostBridge.tsw$getClientHostRuntime();
+        if (runtime == null) {
+            return false;
+        }
+
+        LevelRenderer levelRenderer = ((SectionRenderDispatcherStateAccessor)this).tsw$getRenderer();
+        return runtime.shouldUseSharedTerrainCompileScheduler(levelRenderer);
     }
 }

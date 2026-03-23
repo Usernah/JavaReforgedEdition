@@ -140,6 +140,13 @@ public abstract class MinecraftMixin implements MinecraftHostBridge {
         this.tsw$clientHostRuntime.applyRenderOwnershipToVanilla((Minecraft)(Object)this);
     }
 
+    @Inject(method = "resizeDisplay", at = @At("TAIL"))
+    private void tsw$refreshSplitStateAfterWindowResize(CallbackInfo ci) {
+        if (this.tsw$clientHostRuntime != null) {
+            this.tsw$clientHostRuntime.handleWindowResize((Minecraft)(Object)this);
+        }
+    }
+
     @Inject(method = "setScreen", at = @At("HEAD"), cancellable = true)
     private void tsw$handleScreenOwnership(@Nullable Screen guiScreen, CallbackInfo ci) {
         Integer currentContextId = ClientContextExecution.currentContextId();

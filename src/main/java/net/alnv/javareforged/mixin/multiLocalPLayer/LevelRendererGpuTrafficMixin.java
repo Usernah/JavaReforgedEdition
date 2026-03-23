@@ -1,12 +1,15 @@
 package net.alnv.javareforged.mixin.multiLocalPLayer;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
+import net.alnv.javareforged.LocalPLayerAPI.context.MinecraftHostBridge;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficController;
-import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficSlotOwner;
+import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficContextResolver;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficStage;
 import net.alnv.javareforged.LocalPLayerAPI.split.ClientContextFlags;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LightTexture;
@@ -50,18 +53,51 @@ public abstract class LevelRendererGpuTrafficMixin {
     @Inject(method = "compileSections", at = @At("HEAD"), cancellable = true)
     private void tsw$routeCompileSections(Camera camera, CallbackInfo ci) {
         int clientContextId = this.tsw$slotId();
-        if (GpuTrafficController.shouldThrottleTerrainCompilation(clientContextId)) {
+        LevelRenderer levelRenderer = (LevelRenderer)(Object)this;
+        ClientHostRuntime runtime = ((MinecraftHostBridge)Minecraft.getInstance()).tsw$getClientHostRuntime();
+        boolean useSharedScheduler = runtime != null && runtime.shouldUseSharedTerrainCompileScheduler(levelRenderer);
+
+        if (!useSharedScheduler && GpuTrafficController.shouldThrottleTerrainCompilation(clientContextId)) {
             ci.cancel();
             return;
         }
         if (GpuTrafficController.shouldExecuteNow(clientContextId)) {
+            if (useSharedScheduler) {
+                runtime.compileSharedTerrainSections(levelRenderer);
+                ci.cancel();
+            }
             return;
         }
 
-        LevelRenderer levelRenderer = (LevelRenderer)(Object)this;
         LevelRendererGpuTrafficInvoker invoker = (LevelRendererGpuTrafficInvoker)this;
-        GpuTrafficController.enqueue(clientContextId, GpuTrafficStage.COMPILE_SECTIONS, levelRenderer, () -> invoker.tsw$invokeCompileSections(camera));
+        Runnable compileAction = useSharedScheduler
+            ? () -> runtime.compileSharedTerrainSections(levelRenderer)
+            : () -> invoker.tsw$invokeCompileSections(camera);
+        GpuTrafficController.enqueue(clientContextId, GpuTrafficStage.COMPILE_SECTIONS, levelRenderer, compileAction);
         ci.cancel();
+    }
+
+    @Inject(
+        method = "renderLevel",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;compileSections(Lnet/minecraft/client/Camera;)V"
+        )
+    )
+    private void tsw$ensureVisibleTerrainBeforeCompile(
+        DeltaTracker deltaTracker,
+        boolean renderBlockOutline,
+        Camera camera,
+        GameRenderer gameRenderer,
+        LightTexture lightTexture,
+        Matrix4f frustumMatrix,
+        Matrix4f projectionMatrix,
+        CallbackInfo ci
+    ) {
+        ClientHostRuntime runtime = ((MinecraftHostBridge)Minecraft.getInstance()).tsw$getClientHostRuntime();
+        if (runtime != null) {
+            runtime.ensureSharedTerrainVisibleSections((LevelRenderer)(Object)this, this.tsw$slotId());
+        }
     }
 
     @Inject(method = "renderSectionLayer", at = @At("HEAD"), cancellable = true)
@@ -213,6 +249,6 @@ public abstract class LevelRendererGpuTrafficMixin {
 
     @Unique
     private int tsw$slotId() {
-        return ((GpuTrafficSlotOwner)this).tsw$getGpuTrafficSlotId();
+        return GpuTrafficContextResolver.resolveClientContextId(this);
     }
 }

@@ -356,6 +356,10 @@ public final class ViewportRenderContext {
             return false;
         }
 
+        if (isMainDrawFramebufferBound() && isFullMainTargetRequest(x, y, width, height)) {
+            return true;
+        }
+
         TargetInfo drawTarget = drawTarget();
         return drawTarget != null
             && drawTarget.isScreenSizedLike(baseViewportWidth(), baseViewportHeight(), mainTargetWidth, mainTargetHeight)
@@ -365,6 +369,10 @@ public final class ViewportRenderContext {
     public static boolean shouldClipClear() {
         if (!isAnyPassActive() || isFullMainViewport()) {
             return false;
+        }
+
+        if (isMainDrawFramebufferBound()) {
+            return true;
         }
 
         TargetInfo drawTarget = drawTarget();
@@ -417,6 +425,15 @@ public final class ViewportRenderContext {
         return isAnyPassActive() && drawFramebufferId == mainFramebufferId;
     }
 
+    private static boolean isFullMainTargetRequest(int x, int y, int width, int height) {
+        return x == 0
+            && y == 0
+            && (
+                matches(width, height, baseViewportWidth(), baseViewportHeight())
+                    || matches(width, height, mainTargetWidth, mainTargetHeight)
+            );
+    }
+
     private static int currentTargetHeight() {
         TargetInfo drawTarget = drawTarget();
         if (drawTarget != null && drawTarget.isScreenSizedLike(baseViewportWidth(), baseViewportHeight(), mainTargetWidth, mainTargetHeight)) {
@@ -446,6 +463,10 @@ public final class ViewportRenderContext {
         return TARGETS.get(drawFramebufferId);
     }
 
+    private static boolean matches(int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
+        return leftWidth > 0 && leftHeight > 0 && leftWidth == rightWidth && leftHeight == rightHeight;
+    }
+
     private record TargetInfo(int width, int height, int viewWidth, int viewHeight) {
         private int viewportWidth() {
             return this.viewWidth > 0 ? this.viewWidth : this.width;
@@ -465,12 +486,8 @@ public final class ViewportRenderContext {
         private boolean isFullRectRequest(int x, int y, int width, int height) {
             return x == 0
                 && y == 0
-                && (matches(width, height, this.viewportWidth(), this.viewportHeight())
-                    || matches(width, height, this.width, this.height));
-        }
-
-        private static boolean matches(int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
-            return leftWidth > 0 && leftHeight > 0 && leftWidth == rightWidth && leftHeight == rightHeight;
+                && (ViewportRenderContext.matches(width, height, this.viewportWidth(), this.viewportHeight())
+                    || ViewportRenderContext.matches(width, height, this.width, this.height));
         }
     }
 
