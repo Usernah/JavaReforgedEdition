@@ -165,12 +165,6 @@ public abstract class MixinMinecraft {
             )
     )
     private void nfml$stopVanillaSetScreen(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            WorldLoadScreenBridge.clear();
-            mc.setScreen(screen);
-            return;
-        }
-
         if (screen instanceof LevelLoadingScreen) {
             if (mc.screen instanceof MainScreen) {
                 ThreadOverlay.setSharedMessage(Component.literal("Cargando Mundo"));
@@ -189,12 +183,6 @@ public abstract class MixinMinecraft {
             )
     )
     private void nfml$stopReceivingLevelScreenInUpdateScreenAndTick(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            WorldLoadScreenBridge.clear();
-            mc.setScreen(screen);
-            return;
-        }
-
         if (screen instanceof ReceivingLevelScreen) {
             // updateScreenAndTick recibe ReceivingLevelScreen desde Minecraft#setLevel.
             if (mc.screen instanceof MainScreen) {

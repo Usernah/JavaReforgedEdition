@@ -2,7 +2,6 @@ package net.alnv.javareforged.mixin;
 
 import net.alnv.javareforged.layouts.overlays.ThreadOverlay;
 import net.alnv.javareforged.screens.MainScreen;
-import net.alnv.javareforged.util.LocalPlayerRuntimeCompat;
 import net.alnv.javareforged.util.WorldLoadScreenBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ReceivingLevelScreen;
@@ -24,12 +23,6 @@ public abstract class MixinClientPacketListener {
             )
     )
     private void nfml$stopReceivingLevelScreenInStartWaitingForNewLevel(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            WorldLoadScreenBridge.clear();
-            mc.setScreen(screen);
-            return;
-        }
-
         if (screen instanceof ReceivingLevelScreen) {
             // startWaitingForNewLevel abre ReceivingLevelScreen durante login/respawn.
             if (mc.screen instanceof MainScreen mainScreen) {

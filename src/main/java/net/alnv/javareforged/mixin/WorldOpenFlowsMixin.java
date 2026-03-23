@@ -2,7 +2,6 @@ package net.alnv.javareforged.mixin;
 
 import net.alnv.javareforged.layouts.overlays.ThreadOverlay;
 import net.alnv.javareforged.screens.MainScreen;
-import net.alnv.javareforged.util.LocalPlayerRuntimeCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -37,11 +36,6 @@ public abstract class WorldOpenFlowsMixin {
             )
     )
     private void nfml$createFreshLevelForceSetScreen(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            mc.forceSetScreen(screen);
-            return;
-        }
-
         // createFreshLevel abre GenericMessageScreen (selectWorld.data_read).
         if (screen instanceof GenericMessageScreen) {
             nfml$showMainOverlay(mc, "Leyendo Datos...");
@@ -106,11 +100,6 @@ public abstract class WorldOpenFlowsMixin {
             )
     )
     private void nfml$openWorldForceSetScreen(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            mc.forceSetScreen(screen);
-            return;
-        }
-
         // openWorld abre GenericMessageScreen (selectWorld.data_read).
         if (screen instanceof GenericMessageScreen) {
             nfml$showMainOverlay(mc, "Leyendo Datos...");
@@ -127,11 +116,6 @@ public abstract class WorldOpenFlowsMixin {
             )
     )
     private void nfml$openWorldLoadLevelDataForceSetScreen(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            mc.forceSetScreen(screen);
-            return;
-        }
-
         // openWorldLoadLevelData abre GenericMessageScreen (selectWorld.data_read).
         if (screen instanceof GenericMessageScreen) {
             nfml$showMainOverlay(mc, "Leyendo Datos...");
@@ -172,11 +156,6 @@ public abstract class WorldOpenFlowsMixin {
             )
     )
     private void nfml$openWorldLoadLevelStemForceSetScreen(Minecraft mc, Screen screen) {
-        if (LocalPlayerRuntimeCompat.isActive(mc)) {
-            mc.forceSetScreen(screen);
-            return;
-        }
-
         // openWorldLoadLevelStem abre GenericMessageScreen (selectWorld.resource_load).
         if (screen instanceof GenericMessageScreen) {
             nfml$showMainOverlay(mc, "Cargando Recursos...");

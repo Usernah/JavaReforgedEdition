@@ -102,17 +102,6 @@ final class TerrainSlotState {
         this.resetTerrainFrontendAttachment();
     }
 
-    void resetAfterWindowResize() {
-        if (this.viewArea != null) {
-            this.viewArea.releaseAllBuffers();
-            this.viewArea = null;
-        }
-        this.viewAreaLevel = null;
-        this.viewAreaDispatcher = null;
-        this.viewDistance = -1;
-        this.resetTerrainFrontendState();
-    }
-
     void dispose() {
         if (this.viewArea != null) {
             this.viewArea.releaseAllBuffers();

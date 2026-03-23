@@ -286,7 +286,6 @@ public final class ClientHostRuntime {
 
         ClientContextFlags.VISIBLE_CONTEXT_COUNT = this.visibleContextCount();
         this.refreshLayoutSensitiveRenderState(minecraft);
-        this.primeVisibleTerrainFrontends();
         if (this.presentContextCount() > 1) {
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
         } else {
@@ -1283,24 +1282,10 @@ public final class ClientHostRuntime {
                 continue;
             }
 
-            long sectionKey = sectionKey(renderSection.getOrigin());
-            SharedTerrainSection sharedSection = this.sharedTerrainBackend.section(sectionKey);
-            if (sharedSection.dirtyRevision() == 0L && sharedSection.compiledData() == null) {
-                sharedSection = this.sharedTerrainBackend.markDirty(sectionKey, renderSection.isDirtyFromPlayer());
-                this.sharedTerrainCompileScheduler.markDirty(sharedSection.sectionKey(), sharedSection.dirtyRevision());
+            SharedTerrainCompileCandidate candidate = this.createSharedTerrainCompileCandidate(renderSection);
+            if (candidate != null) {
+                candidates.add(candidate);
             }
-            if (!sharedSection.isDirty()) {
-                continue;
-            }
-
-            long dirtyRevision = sharedSection.dirtyRevision();
-            if (!this.sharedTerrainCompileScheduler.isPending(sectionKey, dirtyRevision)) {
-                continue;
-            }
-
-            double nearestDistanceSqr = this.minTerrainAnchorDistanceSqr(renderSection.getOrigin());
-            boolean prioritize = this.shouldPrioritizeTerrainSection(renderSection, nearestDistanceSqr);
-            candidates.add(new SharedTerrainCompileCandidate(renderSection, sectionKey, dirtyRevision, nearestDistanceSqr, prioritize));
         }
 
         if (candidates.isEmpty()) {
@@ -1327,6 +1312,30 @@ public final class ClientHostRuntime {
             candidate.renderSection().setNotDirty();
             compiledCount++;
         }
+    }
+
+    @Nullable
+    private SharedTerrainCompileCandidate createSharedTerrainCompileCandidate(
+        SectionRenderDispatcher.RenderSection renderSection
+    ) {
+        long sectionKey = sectionKey(renderSection.getOrigin());
+        SharedTerrainSection sharedSection = this.sharedTerrainBackend.section(sectionKey);
+        if (sharedSection.dirtyRevision() == 0L && sharedSection.compiledData() == null) {
+            sharedSection = this.sharedTerrainBackend.markDirty(sectionKey, renderSection.isDirtyFromPlayer());
+            this.sharedTerrainCompileScheduler.markDirty(sharedSection.sectionKey(), sharedSection.dirtyRevision());
+        }
+        if (!sharedSection.isDirty()) {
+            return null;
+        }
+
+        long dirtyRevision = sharedSection.dirtyRevision();
+        if (!this.sharedTerrainCompileScheduler.isPending(sectionKey, dirtyRevision)) {
+            return null;
+        }
+
+        double nearestDistanceSqr = this.minTerrainAnchorDistanceSqr(renderSection.getOrigin());
+        boolean prioritize = this.shouldPrioritizeTerrainSection(renderSection, nearestDistanceSqr);
+        return new SharedTerrainCompileCandidate(renderSection, sectionKey, dirtyRevision, nearestDistanceSqr, prioritize);
     }
 
     public void onSharedTerrainSectionCompiled(LevelRenderer levelRenderer, SectionRenderDispatcher.RenderSection renderSection) {
@@ -1547,28 +1556,6 @@ public final class ClientHostRuntime {
         }
     }
 
-    private void resetSharedTerrainFrontendState() {
-        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
-            TerrainSlotState state = this.terrainStateByContextId[clientContextId];
-            if (state != null) {
-                state.resetAfterWindowResize();
-            }
-        }
-        this.stagedTerrainInvalidation.set(true);
-    }
-
-    private void primeVisibleTerrainFrontends() {
-        for (int clientContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID; clientContextId < ClientContextManager.MAX_CLIENT_CONTEXTS; clientContextId++) {
-            if (!this.isVisibleContext(clientContextId) || !this.isContextRenderable(clientContextId)) {
-                continue;
-            }
-
-            this.prepareTerrainRendererForContext(clientContextId);
-            this.captureTerrainRendererForContext(clientContextId);
-        }
-        this.restorePrimaryTerrainRendererLevel();
-    }
-
     private static long sectionKey(BlockPos origin) {
         return SectionPos.asLong(
             SectionPos.blockToSectionCoord(origin.getX()),
@@ -1781,7 +1768,6 @@ public final class ClientHostRuntime {
         if (minecraft != null) {
             this.appliedPresentationContextId = null;
             this.refreshLayoutSensitiveRenderState(minecraft);
-            this.primeVisibleTerrainFrontends();
             this.activatePresentationContext(minecraft, ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
         } else {
             this.appliedPresentationContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
@@ -1810,7 +1796,6 @@ public final class ClientHostRuntime {
                 levelRenderer.needsUpdate();
             }
         }
-        this.resetSharedTerrainFrontendState();
         this.restorePrimaryTerrainRendererLevel();
     }
 
@@ -1828,7 +1813,6 @@ public final class ClientHostRuntime {
         int visibleContextCount = this.visibleContextCount();
         ClientContextFlags.VISIBLE_CONTEXT_COUNT = visibleContextCount;
         this.refreshLayoutSensitiveRenderState(minecraft);
-        this.primeVisibleTerrainFrontends();
     }
 
     private int presentContextCount() {

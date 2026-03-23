@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static net.alnv.javareforged.Javareforged.MODID;
 
 public class VideoRenderer {
-    private static final boolean DISABLED = true;
+    private static final boolean DISABLED = false;
     private static final Object EXTRACTION_LOCK = new Object();
     private static final int DEFAULT_LOOP_FADE_MS = 280;
 

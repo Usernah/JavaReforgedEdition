@@ -40,7 +40,7 @@ import org.slf4j.Logger;
 
 @OnlyIn(Dist.CLIENT)
 public class EffectManager {
-    private static final boolean DISABLED = true;
+    private static final boolean DISABLED = false;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Gson GSON = new Gson();
     private static final String API_MODID = Javareforged.MODID;
