@@ -56,6 +56,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.network.Connection;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.util.Mth;
 import net.minecraft.util.profiling.InactiveProfiler;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
@@ -75,6 +76,7 @@ public final class ClientHostRuntime {
     private final Queue<ChunkPos> stagedChunkLoads = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean stagedTerrainInvalidation = new AtomicBoolean();
     private final Map<Connection, Integer> contextIdsByConnection = new LinkedHashMap<>();
+    private int nextSharedTerrainCompileContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
     private final ClientSessionRunner sessionRunner;
     @Nullable
     private ViewportLayout manualViewportLayout;
@@ -1257,48 +1259,33 @@ public final class ClientHostRuntime {
         this.populateVisibleSectionsFallback(state, visibleSections);
     }
 
-    public void compileSharedTerrainSections(LevelRenderer levelRenderer) {
+    public void updateSharedTerrainCompilation() {
+        LevelRenderer levelRenderer = this.primaryContext().renderContext().levelRenderer();
         if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
         LevelRendererTerrainStateAccessor accessor = (LevelRendererTerrainStateAccessor)levelRenderer;
         SectionRenderDispatcher dispatcher = accessor.tsw$getSectionRenderDispatcher();
-        ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = accessor.tsw$getVisibleSections();
-        if (visibleSections.isEmpty()) {
-            this.populateVisibleSectionsFallback(this.sharedTerrainState(ClientContextExecution.currentContextId() != null
-                ? ClientContextExecution.currentContextId()
-                : ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID), visibleSections);
-        }
-        if (dispatcher == null || visibleSections.isEmpty()) {
+        if (dispatcher == null) {
             return;
         }
 
-        dispatcher.uploadAllPendingUploads();
-
-        List<SharedTerrainCompileCandidate> candidates = new ArrayList<>(visibleSections.size());
-        for (SectionRenderDispatcher.RenderSection renderSection : visibleSections) {
-            if (!renderSection.isDirty()) {
-                continue;
-            }
-
-            SharedTerrainCompileCandidate candidate = this.createSharedTerrainCompileCandidate(renderSection);
-            if (candidate != null) {
-                candidates.add(candidate);
-            }
+        if (this.sharedTerrainCompileScheduler.pendingCount() <= 0) {
+            return;
         }
 
+        int budget = this.sharedTerrainCompileBudget(dispatcher);
+        if (budget <= 0) {
+            return;
+        }
+
+        List<SharedTerrainCompileCandidate> candidates = this.collectSharedTerrainCompileCandidates(budget);
         if (candidates.isEmpty()) {
             return;
         }
 
-        candidates.sort(
-            Comparator.comparing(SharedTerrainCompileCandidate::prioritize).reversed()
-                .thenComparingDouble(SharedTerrainCompileCandidate::nearestDistanceSqr)
-        );
-
         RenderRegionCache renderRegionCache = new RenderRegionCache();
-        int budget = this.sharedTerrainCompileBudget();
         int compiledCount = 0;
         for (SharedTerrainCompileCandidate candidate : candidates) {
             if (compiledCount >= budget) {
@@ -1308,34 +1295,222 @@ public final class ClientHostRuntime {
                 continue;
             }
 
-            dispatcher.rebuildSectionSync(candidate.renderSection(), renderRegionCache);
+            dispatcher.setLevel(candidate.level());
+            candidate.renderSection().rebuildSectionAsync(dispatcher, renderRegionCache);
             candidate.renderSection().setNotDirty();
             compiledCount++;
         }
     }
 
-    @Nullable
-    private SharedTerrainCompileCandidate createSharedTerrainCompileCandidate(
-        SectionRenderDispatcher.RenderSection renderSection
+    public void compileSharedTerrainSections(LevelRenderer levelRenderer) {
+        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+            return;
+        }
+    }
+
+    private List<SharedTerrainCompileCandidate> collectSharedTerrainCompileCandidates(int budget) {
+        int[] visibleContextIds = this.visibleContextSlots();
+        if (visibleContextIds.length == 0) {
+            return List.of();
+        }
+
+        int perContextLimit = this.sharedTerrainCandidateLimitPerContext(budget, visibleContextIds.length);
+        Map<Long, SharedTerrainCompileCandidate> candidateMap = new LinkedHashMap<>(perContextLimit * visibleContextIds.length);
+        int startIndex = this.compileScanStartIndex(visibleContextIds);
+        for (int offset = 0; offset < visibleContextIds.length; offset++) {
+            int clientContextId = visibleContextIds[(startIndex + offset) % visibleContextIds.length];
+            this.addSharedTerrainCompileCandidatesFromContext(clientContextId, candidateMap, perContextLimit);
+        }
+        this.advanceSharedTerrainCompileContext(visibleContextIds, startIndex);
+
+        List<SharedTerrainCompileCandidate> candidates = new ArrayList<>(candidateMap.values());
+        candidates.sort(
+            Comparator.comparing(SharedTerrainCompileCandidate::prioritize).reversed()
+                .thenComparingDouble(SharedTerrainCompileCandidate::nearestDistanceSqr)
+        );
+        return candidates;
+    }
+
+    private void addSharedTerrainCompileCandidatesFromContext(
+        int clientContextId,
+        Map<Long, SharedTerrainCompileCandidate> candidateMap,
+        int candidateLimit
+    ) {
+        if (!this.isVisibleContext(clientContextId) || !this.isContextRenderable(clientContextId)) {
+            return;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientLevel level = context.level();
+        TerrainSlotState state = this.sharedTerrainState(clientContextId);
+        ViewArea viewArea = state.viewArea();
+        if (level == null || viewArea == null) {
+            return;
+        }
+
+        int contributed = this.addSharedTerrainCompileCandidatesFromSections(
+            clientContextId,
+            level,
+            state.visibleSections,
+            candidateMap,
+            candidateLimit
+        );
+        if (contributed < candidateLimit) {
+            this.addSharedTerrainCompileCandidatesNearAnchor(
+                clientContextId,
+                context,
+                level,
+                viewArea,
+                candidateMap,
+                candidateLimit - contributed
+            );
+        }
+    }
+
+    private int addSharedTerrainCompileCandidatesFromSections(
+        int clientContextId,
+        ClientLevel level,
+        Iterable<SectionRenderDispatcher.RenderSection> renderSections,
+        Map<Long, SharedTerrainCompileCandidate> candidateMap,
+        int candidateLimit
+    ) {
+        if (candidateLimit <= 0) {
+            return 0;
+        }
+
+        Set<Long> contributedKeys = new HashSet<>();
+        for (SectionRenderDispatcher.RenderSection renderSection : renderSections) {
+            if (this.offerSharedTerrainCompileCandidate(clientContextId, level, renderSection, candidateMap)) {
+                contributedKeys.add(sectionKey(renderSection.getOrigin()));
+                if (contributedKeys.size() >= candidateLimit) {
+                    break;
+                }
+            }
+        }
+        return contributedKeys.size();
+    }
+
+    private void addSharedTerrainCompileCandidatesNearAnchor(
+        int clientContextId,
+        ClientContext context,
+        ClientLevel level,
+        ViewArea viewArea,
+        Map<Long, SharedTerrainCompileCandidate> candidateMap,
+        int candidateLimit
+    ) {
+        if (candidateLimit <= 0) {
+            return;
+        }
+
+        Entity terrainAnchor = context.cameraEntity() != null ? context.cameraEntity() : context.player();
+        if (terrainAnchor == null || terrainAnchor.isRemoved()) {
+            return;
+        }
+
+        int anchorSectionX = SectionPos.blockToSectionCoord(Mth.floor(terrainAnchor.getX()));
+        int anchorSectionY = SectionPos.blockToSectionCoord(Mth.floor(terrainAnchor.getY()));
+        int anchorSectionZ = SectionPos.blockToSectionCoord(Mth.floor(terrainAnchor.getZ()));
+        int minSectionY = viewArea.getLevelHeightAccessor().getMinSection();
+        int maxSectionY = viewArea.getLevelHeightAccessor().getMaxSection();
+        int maxRadius = Math.max(2, Math.min(this.sharedTerrainViewDistance(), 6));
+        Set<Long> contributedKeys = new HashSet<>();
+
+        for (int radius = 0; radius <= maxRadius && contributedKeys.size() < candidateLimit; radius++) {
+            for (int dx = -radius; dx <= radius && contributedKeys.size() < candidateLimit; dx++) {
+                for (int dz = -radius; dz <= radius && contributedKeys.size() < candidateLimit; dz++) {
+                    if (radius > 0 && Math.abs(dx) != radius && Math.abs(dz) != radius) {
+                        continue;
+                    }
+
+                    int sectionX = anchorSectionX + dx;
+                    int sectionZ = anchorSectionZ + dz;
+                    if (level.getChunkSource().getChunk(sectionX, sectionZ, false) == null) {
+                        continue;
+                    }
+
+                    for (int step = 0; step < maxSectionY - minSectionY && contributedKeys.size() < candidateLimit; step++) {
+                        int sectionY = step == 0 ? anchorSectionY : anchorSectionY + ((step & 1) == 0 ? -(step / 2) : (step + 1) / 2);
+                        if (sectionY < minSectionY || sectionY >= maxSectionY) {
+                            continue;
+                        }
+
+                        long sectionKey = SectionPos.asLong(sectionX, sectionY, sectionZ);
+                        SectionRenderDispatcher.RenderSection renderSection = this.renderSectionForKey(viewArea, sectionKey);
+                        if (renderSection != null && this.offerSharedTerrainCompileCandidate(clientContextId, level, renderSection, candidateMap)) {
+                            contributedKeys.add(sectionKey);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean offerSharedTerrainCompileCandidate(
+        int clientContextId,
+        ClientLevel level,
+        SectionRenderDispatcher.RenderSection renderSection,
+        Map<Long, SharedTerrainCompileCandidate> candidateMap
     ) {
         long sectionKey = sectionKey(renderSection.getOrigin());
-        SharedTerrainSection sharedSection = this.sharedTerrainBackend.section(sectionKey);
-        if (sharedSection.dirtyRevision() == 0L && sharedSection.compiledData() == null) {
-            sharedSection = this.sharedTerrainBackend.markDirty(sectionKey, renderSection.isDirtyFromPlayer());
-            this.sharedTerrainCompileScheduler.markDirty(sharedSection.sectionKey(), sharedSection.dirtyRevision());
-        }
-        if (!sharedSection.isDirty()) {
-            return null;
+        SharedTerrainSection sharedSection = this.sharedTerrainBackend.find(sectionKey);
+        if (sharedSection == null || !sharedSection.isDirty()) {
+            return false;
         }
 
         long dirtyRevision = sharedSection.dirtyRevision();
         if (!this.sharedTerrainCompileScheduler.isPending(sectionKey, dirtyRevision)) {
-            return null;
+            return false;
         }
 
-        double nearestDistanceSqr = this.minTerrainAnchorDistanceSqr(renderSection.getOrigin());
-        boolean prioritize = this.shouldPrioritizeTerrainSection(renderSection, nearestDistanceSqr);
-        return new SharedTerrainCompileCandidate(renderSection, sectionKey, dirtyRevision, nearestDistanceSqr, prioritize);
+        int sectionX = SectionPos.x(sectionKey);
+        int sectionZ = SectionPos.z(sectionKey);
+        if (level.getChunkSource().getChunk(sectionX, sectionZ, false) == null) {
+            return false;
+        }
+
+        double nearestDistanceSqr = this.terrainAnchorDistanceSqr(clientContextId, renderSection.getOrigin());
+        SharedTerrainCompileCandidate candidate = new SharedTerrainCompileCandidate(
+            renderSection,
+            level,
+            sectionKey,
+            dirtyRevision,
+            nearestDistanceSqr,
+            this.shouldPrioritizeTerrainSection(sharedSection.isDirtyFromPlayer(), nearestDistanceSqr)
+        );
+        SharedTerrainCompileCandidate current = candidateMap.get(sectionKey);
+        if (current == null || this.isBetterSharedTerrainCompileCandidate(candidate, current)) {
+            candidateMap.put(sectionKey, candidate);
+            return true;
+        }
+        return false;
+    }
+
+    private int compileScanStartIndex(int[] visibleContextIds) {
+        for (int index = 0; index < visibleContextIds.length; index++) {
+            if (visibleContextIds[index] == this.nextSharedTerrainCompileContextId) {
+                return index;
+            }
+        }
+        return 0;
+    }
+
+    private void advanceSharedTerrainCompileContext(int[] visibleContextIds, int startIndex) {
+        if (visibleContextIds.length == 0) {
+            this.nextSharedTerrainCompileContextId = ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
+            return;
+        }
+
+        this.nextSharedTerrainCompileContextId = visibleContextIds[(startIndex + 1) % visibleContextIds.length];
+    }
+
+    private boolean isBetterSharedTerrainCompileCandidate(
+        SharedTerrainCompileCandidate candidate,
+        SharedTerrainCompileCandidate current
+    ) {
+        if (candidate.prioritize() != current.prioritize()) {
+            return candidate.prioritize();
+        }
+        return candidate.nearestDistanceSqr() < current.nearestDistanceSqr();
     }
 
     public void onSharedTerrainSectionCompiled(LevelRenderer levelRenderer, SectionRenderDispatcher.RenderSection renderSection) {
@@ -1374,6 +1549,25 @@ public final class ClientHostRuntime {
         this.stagedChunkLoads.add(chunkPos);
     }
 
+    public void onSecondaryTerrainChunkLoaded(int clientContextId, ChunkPos chunkPos) {
+        if (!ClientContextManager.isValidClientContextId(clientContextId)
+            || clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return;
+        }
+
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        ClientLevel level = context.level();
+        if (level == null) {
+            return;
+        }
+
+        for (int sectionY = level.getMinSection(); sectionY < level.getMaxSection(); sectionY++) {
+            SharedTerrainSection section = this.sharedTerrainBackend.markDirty(SectionPos.asLong(chunkPos.x, sectionY, chunkPos.z), false);
+            this.sharedTerrainCompileScheduler.markDirty(section.sectionKey(), section.dirtyRevision());
+        }
+        this.stagedChunkLoads.add(chunkPos);
+    }
+
     public void invalidateSharedTerrainViews(LevelRenderer levelRenderer) {
         if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
@@ -1403,6 +1597,7 @@ public final class ClientHostRuntime {
         ClientLevel level = ((LevelRendererLevelAccessor)levelRenderer).tsw$getLevelReference();
         boolean recreatedViewArea = false;
         if (dispatcher != null && level != null) {
+            dispatcher.setLevel(level);
             recreatedViewArea = state.ensureViewArea(levelRenderer, dispatcher, level, this.sharedTerrainViewDistance());
             accessor.tsw$setViewArea(state.viewArea());
         }
@@ -1590,30 +1785,58 @@ public final class ClientHostRuntime {
         return nearest;
     }
 
-    private boolean shouldPrioritizeTerrainSection(SectionRenderDispatcher.RenderSection renderSection, double nearestDistanceSqr) {
+    private double terrainAnchorDistanceSqr(int clientContextId, BlockPos origin) {
+        ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
+        Entity terrainAnchor = context.cameraEntity() != null ? context.cameraEntity() : context.player();
+        if (terrainAnchor == null || terrainAnchor.isRemoved()) {
+            return Double.MAX_VALUE;
+        }
+
+        double centerX = origin.getX() + 8.0;
+        double centerY = origin.getY() + 8.0;
+        double centerZ = origin.getZ() + 8.0;
+        double dx = centerX - terrainAnchor.getX();
+        double dy = centerY - terrainAnchor.getY();
+        double dz = centerZ - terrainAnchor.getZ();
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private boolean shouldPrioritizeTerrainSection(boolean playerChanged, double nearestDistanceSqr) {
         PrioritizeChunkUpdates prioritizeChunkUpdates = Minecraft.getInstance().options.prioritizeChunkUpdates().get();
         if (prioritizeChunkUpdates == PrioritizeChunkUpdates.PLAYER_AFFECTED) {
-            return renderSection.isDirtyFromPlayer();
+            return playerChanged;
         }
         if (prioritizeChunkUpdates == PrioritizeChunkUpdates.NEARBY) {
-            return renderSection.isDirtyFromPlayer() || nearestDistanceSqr < 768.0;
+            return playerChanged || nearestDistanceSqr < 768.0;
         }
         return false;
     }
 
-    private int sharedTerrainCompileBudget() {
+    private int sharedTerrainCompileBudget(SectionRenderDispatcher dispatcher) {
         int visibleContexts = Math.max(1, this.visibleContextCount());
-        return Math.max(2, 8 / visibleContexts);
+        int queuedWork = dispatcher.getToBatchCount() + dispatcher.getToUpload();
+        int targetBacklog = Math.max(12, 6 * visibleContexts);
+        int remainingBacklog = Math.max(0, targetBacklog - queuedWork);
+        if (remainingBacklog <= 0) {
+            return 0;
+        }
+
+        int freeBuffers = Math.max(0, dispatcher.getFreeBufferCount());
+        if (freeBuffers <= 0) {
+            return 0;
+        }
+
+        int frameBudget = Math.max(6, 16 / visibleContexts);
+        return Math.min(Math.min(frameBudget, remainingBacklog), freeBuffers);
+    }
+
+    private int sharedTerrainCandidateLimitPerContext(int budget, int visibleContextCount) {
+        int contexts = Math.max(1, visibleContextCount);
+        return Math.max(6, budget / contexts + 4);
     }
 
     private int sharedTerrainViewDistance() {
-        int baseViewDistance = Minecraft.getInstance().options.getEffectiveRenderDistance();
-        int visibleContexts = Math.max(1, this.visibleContextCount());
-        if (visibleContexts <= 1) {
-            return baseViewDistance;
-        }
-
-        return Math.max(4, (int)Math.round(baseViewDistance / Math.sqrt(visibleContexts)));
+        return Minecraft.getInstance().options.getEffectiveRenderDistance();
     }
 
     @Nullable
@@ -1647,6 +1870,7 @@ public final class ClientHostRuntime {
 
     private record SharedTerrainCompileCandidate(
         SectionRenderDispatcher.RenderSection renderSection,
+        ClientLevel level,
         long sectionKey,
         long dirtyRevision,
         double nearestDistanceSqr,

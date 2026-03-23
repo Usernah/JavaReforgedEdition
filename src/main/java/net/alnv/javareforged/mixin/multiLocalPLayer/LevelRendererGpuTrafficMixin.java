@@ -61,18 +61,16 @@ public abstract class LevelRendererGpuTrafficMixin {
             ci.cancel();
             return;
         }
+        if (useSharedScheduler) {
+            ci.cancel();
+            return;
+        }
         if (GpuTrafficController.shouldExecuteNow(clientContextId)) {
-            if (useSharedScheduler) {
-                runtime.compileSharedTerrainSections(levelRenderer);
-                ci.cancel();
-            }
             return;
         }
 
         LevelRendererGpuTrafficInvoker invoker = (LevelRendererGpuTrafficInvoker)this;
-        Runnable compileAction = useSharedScheduler
-            ? () -> runtime.compileSharedTerrainSections(levelRenderer)
-            : () -> invoker.tsw$invokeCompileSections(camera);
+        Runnable compileAction = () -> invoker.tsw$invokeCompileSections(camera);
         GpuTrafficController.enqueue(clientContextId, GpuTrafficStage.COMPILE_SECTIONS, levelRenderer, compileAction);
         ci.cancel();
     }

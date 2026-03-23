@@ -11,7 +11,9 @@ import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.entity.Entity;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
@@ -30,6 +32,26 @@ public abstract class ClientPacketListenerMixin {
     @Inject(method = "handleRespawn", at = @At("HEAD"))
     private void tsw$bindContextConnectionOnRespawn(ClientboundRespawnPacket packet, CallbackInfo ci) {
         this.tsw$bindCurrentConnectionToContext();
+    }
+
+    @Inject(method = "handleLevelChunkWithLight", at = @At("TAIL"))
+    private void tsw$publishSecondaryChunkArrival(ClientboundLevelChunkWithLightPacket packet, CallbackInfo ci) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null) {
+            return;
+        }
+
+        ClientHostRuntime runtime = ((MinecraftHostBridge)minecraft).tsw$getClientHostRuntime();
+        if (runtime == null) {
+            return;
+        }
+
+        Integer currentContextId = ClientContextExecution.currentContextId();
+        if (currentContextId == null || currentContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID) {
+            return;
+        }
+
+        runtime.onSecondaryTerrainChunkLoaded(currentContextId, new ChunkPos(packet.getX(), packet.getZ()));
     }
 
     @Redirect(

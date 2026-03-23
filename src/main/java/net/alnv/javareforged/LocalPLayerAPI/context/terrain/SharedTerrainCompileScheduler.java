@@ -1,5 +1,6 @@
 package net.alnv.javareforged.LocalPLayerAPI.context.terrain;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -17,16 +18,17 @@ public final class SharedTerrainCompileScheduler {
     }
 
     public boolean beginCompile(long sectionKey, long dirtyRevision) {
-        return this.compilingRevisions.compute(sectionKey, (key, compilingRevision) -> {
+        Long compilingRevision = this.compilingRevisions.compute(sectionKey, (key, currentCompilingRevision) -> {
             long pendingRevision = this.pendingRevisions.getOrDefault(sectionKey, Long.MIN_VALUE);
             if (pendingRevision != dirtyRevision) {
-                return compilingRevision;
+                return currentCompilingRevision;
             }
-            if (compilingRevision != null && compilingRevision >= dirtyRevision) {
-                return compilingRevision;
+            if (currentCompilingRevision != null && currentCompilingRevision >= dirtyRevision) {
+                return currentCompilingRevision;
             }
             return dirtyRevision;
-        }) == dirtyRevision;
+        });
+        return compilingRevision != null && compilingRevision.longValue() == dirtyRevision;
     }
 
     public boolean isPending(long sectionKey, long dirtyRevision) {
@@ -35,6 +37,10 @@ public final class SharedTerrainCompileScheduler {
 
     public int pendingCount() {
         return this.pendingRevisions.size();
+    }
+
+    public Map<Long, Long> snapshotPendingRevisions() {
+        return new HashMap<>(this.pendingRevisions);
     }
 
     public void reset() {

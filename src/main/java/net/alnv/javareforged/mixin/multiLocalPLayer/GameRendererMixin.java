@@ -151,8 +151,14 @@ public abstract class GameRendererMixin {
         ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
         int[] visibleContextIds = runtime.visibleContextSlots();
         if (visibleContextIds.length <= 1 || this.minecraft.getOverlay() != null) {
+            runtime.prepareTerrainRendererForContext(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
             runtime.publishSharedTerrainFrameState();
-            instance.renderLevel(deltaTracker);
+            runtime.updateSharedTerrainCompilation();
+            try {
+                instance.renderLevel(deltaTracker);
+            } finally {
+                runtime.captureTerrainRendererForContext(ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID);
+            }
             return;
         }
 
@@ -160,6 +166,7 @@ public abstract class GameRendererMixin {
         GpuTrafficController.beginFrame(visibleContextIds);
         try {
             runtime.publishSharedTerrainFrameState();
+            runtime.updateSharedTerrainCompilation();
             int fullWidth = this.minecraft.getMainRenderTarget().viewWidth;
             int fullHeight = this.minecraft.getMainRenderTarget().viewHeight;
             for (int clientContextId : visibleContextIds) {
