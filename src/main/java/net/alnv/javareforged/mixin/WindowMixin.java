@@ -1,7 +1,6 @@
 package net.alnv.javareforged.mixin;
 
 import com.mojang.blaze3d.platform.Window;
-import net.alnv.javareforged.util.LocalPlayerRuntimeCompat;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;

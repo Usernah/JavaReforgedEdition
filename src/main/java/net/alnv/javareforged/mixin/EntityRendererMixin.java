@@ -2,8 +2,6 @@ package net.alnv.javareforged.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
-import net.alnv.javareforged.LocalPLayerAPI.context.ClientRuntimeStateAccess;
 import net.alnv.javareforged.playerdata.PlayerProfileDataManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;

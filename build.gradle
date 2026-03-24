@@ -28,12 +28,6 @@ sourceSets {
         compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
         runtimeClasspath += output + compileClasspath + sourceSets.main.runtimeClasspath
     }
-    transformService {
-        java.setSrcDirs(['src/transformService/java'])
-        resources.setSrcDirs(['src/transformService/resources'])
-        compileClasspath += sourceSets.main.compileClasspath
-        runtimeClasspath += output + compileClasspath
-    }
 }
 
 def earlywindowAssetIncludes = [
@@ -51,20 +45,12 @@ configurations {
     earlywindowImplementation.extendsFrom implementation
     earlywindowCompileOnly.extendsFrom compileOnly
     earlywindowRuntimeOnly.extendsFrom runtimeOnly
-    transformServiceImplementation.extendsFrom implementation
-    transformServiceCompileOnly.extendsFrom compileOnly
-    transformServiceRuntimeOnly.extendsFrom runtimeOnly
 }
 
 afterEvaluate {
     configurations.named('additionalRuntimeClasspath').configure {
         extendsFrom(configurations.bundleShadow)
     }
-}
-
-def transformServiceJar = tasks.register('transformServiceJar', Jar) {
-    archiveClassifier.set('transform')
-    from(sourceSets.transformService.output)
 }
 
 neoForge {
@@ -75,8 +61,6 @@ neoForge {
     }
     runs {
         configureEach {
-            taskBefore transformServiceJar
-            project.dependencies.add(getAdditionalRuntimeClasspathConfiguration().name, files(transformServiceJar))
             systemProperty 'forge.logging.markers', 'REGISTRIES'
             logLevel = org.slf4j.event.Level.DEBUG
         }
@@ -185,7 +169,7 @@ tasks.configureEach { task ->
     }
 }
 
-tasks.assemble.dependsOn tasks.shadowJar, earlywindowJar, transformServiceJar
+tasks.assemble.dependsOn tasks.shadowJar, earlywindowJar
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
@@ -214,12 +198,4 @@ neoForge.ideSyncTask generateModMetadata
 
 tasks.named('jar') {
     finalizedBy('shadowJar')
-}
-
-tasks.named('classes') {
-    dependsOn transformServiceJar
-}
-
-tasks.named('classes') {
-    dependsOn transformServiceJar
 }

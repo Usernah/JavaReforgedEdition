@@ -22,8 +22,6 @@ import java.util.Optional;
 import net.alnv.javareforged.API.utils.PostEffectBuilder.PostEffectConfig;
 import net.alnv.javareforged.API.utils.PostEffectBuilder.PostEffectType;
 import net.alnv.javareforged.Javareforged;
-import net.alnv.javareforged.LocalPLayerAPI.context.ClientContextExecution;
-import net.alnv.javareforged.LocalPLayerAPI.split.ViewportRenderContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
@@ -255,10 +253,6 @@ public class EffectManager {
     }
 
     private static void captureCurrentViewport(RenderTarget source, RenderTarget target, int targetWidth, int targetHeight) {
-        if (ViewportRenderContext.isAnyPassActive()) {
-            return;
-        }
-
         int previousReadFramebuffer = GL30C.glGetInteger(GL30C.GL_READ_FRAMEBUFFER_BINDING);
         int previousDrawFramebuffer = GL30C.glGetInteger(GL30C.GL_DRAW_FRAMEBUFFER_BINDING);
 
@@ -316,40 +310,22 @@ public class EffectManager {
     }
 
     private static int currentContextId() {
-        Integer viewportContextId = ViewportRenderContext.clientContextId();
-        if (viewportContextId != null) {
-            return viewportContextId;
-        }
-
-        Integer executionContextId = ClientContextExecution.currentContextId();
-        return executionContextId != null ? executionContextId : 0;
+        return 0;
     }
 
     private static int currentPhysicalWidth(Minecraft mc) {
-        if (ViewportRenderContext.isAnyPassActive()) {
-            return Math.max(1, ViewportRenderContext.viewportWidth());
-        }
         return Math.max(1, mc.getMainRenderTarget().viewWidth);
     }
 
     private static int currentPhysicalHeight(Minecraft mc) {
-        if (ViewportRenderContext.isAnyPassActive()) {
-            return Math.max(1, ViewportRenderContext.viewportHeight());
-        }
         return Math.max(1, mc.getMainRenderTarget().viewHeight);
     }
 
     private static float currentGuiWidth(Minecraft mc) {
-        if (ViewportRenderContext.isGuiPassActive()) {
-            return Math.max(1, ViewportRenderContext.guiWidth());
-        }
         return Math.max(1, mc.getWindow().getGuiScaledWidth());
     }
 
     private static float currentGuiHeight(Minecraft mc) {
-        if (ViewportRenderContext.isGuiPassActive()) {
-            return Math.max(1, ViewportRenderContext.guiHeight());
-        }
         return Math.max(1, mc.getWindow().getGuiScaledHeight());
     }
 
