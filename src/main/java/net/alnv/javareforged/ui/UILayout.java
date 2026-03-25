@@ -1,5 +1,7 @@
 package net.alnv.javareforged.ui;
 
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientContextManager;
+import net.alnv.javareforged.LocalPLayerAPI.context.ContextOwnedScreen;
 import net.alnv.javareforged.screens.MainScreen;
 import net.alnv.javareforged.API.render.RenderAnimator;
 import net.alnv.javareforged.ui.navigation.UiAction;
@@ -80,11 +82,17 @@ public abstract class UILayout implements Renderable, ContainerEventHandler, Nar
     public void onOpen() {}
 
     protected final int getClientContextId() {
-        return 0;
+        if (this.screen instanceof ContextOwnedScreen ownedScreen) {
+            int clientContextId = ownedScreen.tsw$getClientContextId();
+            if (clientContextId != ContextOwnedScreen.HOST_CONTEXT_ID) {
+                return clientContextId;
+            }
+        }
+        return ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
     }
 
     protected final boolean isPrimaryContext() {
-        return true;
+        return this.getClientContextId() == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
     }
 
     public void setAnimationDuration(int duration) {

@@ -4,8 +4,10 @@ import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 import net.alnv.javareforged.client.sound.ConfigSoundsLogic;
 import net.alnv.javareforged.client.sound.MusicHandler;
 import net.alnv.javareforged.interfaces.ISoundHandler;
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientRuntimeStateAccess;
 import net.alnv.javareforged.layouts.overlays.ThreadOverlay;
 import net.alnv.javareforged.screens.MainScreen;
+import net.alnv.javareforged.util.LocalPlayerRuntimeCompat;
 import net.alnv.javareforged.util.MusicTransitionHandler;
 import net.alnv.javareforged.util.WorldLoadScreenBridge;
 import net.minecraft.client.Minecraft;
@@ -71,7 +73,8 @@ public abstract class MixinMinecraft {
 
     @Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;Z)V", at = @At("HEAD"))
     private void onDisconnectStart(Screen nextScreen, boolean keepResourcePacks, CallbackInfo ci) {
-        if (this.level != null && this.soundManager instanceof ISoundHandler soundHandler) {
+        ClientLevel activeLevel = ClientRuntimeStateAccess.level((Minecraft)(Object)this);
+        if (activeLevel != null && this.soundManager instanceof ISoundHandler soundHandler) {
             this.shouldFadeMusicOnLoad = true;
             soundHandler.moods$clearQueued();
             soundHandler.moods$fadeSounds((float) ConfigSoundsLogic.fadeOutTicks);
@@ -109,7 +112,7 @@ public abstract class MixinMinecraft {
             )
     )
     private boolean musicmoods$checkPlayer(MusicManager self, Music music) {
-        LocalPlayer activePlayer = this.player;
+        LocalPlayer activePlayer = ClientRuntimeStateAccess.player((Minecraft)(Object)this);
         return activePlayer != null && activePlayer.isUnderWater() && self.isPlayingMusic(music);
     }
 
@@ -136,6 +139,16 @@ public abstract class MixinMinecraft {
             )
     )
     private void nfml$preserveMenuScreenOnWorldLoadDisconnect(Minecraft mc) {
+        if (LocalPlayerRuntimeCompat.isActive(mc)) {
+            ClientLevel activeLevel = ClientRuntimeStateAccess.level(mc);
+            LocalPlayer activePlayer = ClientRuntimeStateAccess.player(mc);
+            if (activeLevel == null && activePlayer == null) {
+                return;
+            }
+            mc.disconnect();
+            return;
+        }
+
         // Solo desconectamos si realmente estamos saliendo de un mundo activo.
         if (mc.level == null && mc.player == null) {
             return;

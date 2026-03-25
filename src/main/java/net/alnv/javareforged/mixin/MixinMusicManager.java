@@ -1,5 +1,6 @@
 package net.alnv.javareforged.mixin;
 
+import net.alnv.javareforged.LocalPLayerAPI.context.ClientRuntimeStateAccess;
 import net.alnv.javareforged.client.sound.ConfigSoundsLogic;
 import net.alnv.javareforged.client.sound.MusicHandler;
 import net.alnv.javareforged.client.sound.MusicSoundInstance;
@@ -126,22 +127,22 @@ public abstract class MixinMusicManager implements MusicHandler {
 
    @Unique
    private int getConfiguredMinStartTicks() {
-      return this.minecraft.level == null ? ConfigSoundsLogic.menuMinStartTicks : ConfigSoundsLogic.minStartTicks;
+      return ClientRuntimeStateAccess.level(this.minecraft) == null ? ConfigSoundsLogic.menuMinStartTicks : ConfigSoundsLogic.minStartTicks;
    }
 
    @Unique
    private int getConfiguredMaxStartTicks() {
-      return this.minecraft.level == null ? ConfigSoundsLogic.menuMaxStartTicks : ConfigSoundsLogic.maxStartTicks;
+      return ClientRuntimeStateAccess.level(this.minecraft) == null ? ConfigSoundsLogic.menuMaxStartTicks : ConfigSoundsLogic.maxStartTicks;
    }
 
    @Unique
    private int getConfiguredMinDelayTicks() {
-      return this.minecraft.level == null ? ConfigSoundsLogic.menuMinDelayTicks : ConfigSoundsLogic.minDelayTicks;
+      return ClientRuntimeStateAccess.level(this.minecraft) == null ? ConfigSoundsLogic.menuMinDelayTicks : ConfigSoundsLogic.minDelayTicks;
    }
 
    @Unique
    private int getConfiguredMaxDelayTicks() {
-      return this.minecraft.level == null ? ConfigSoundsLogic.menuMaxDelayTicks : ConfigSoundsLogic.maxDelayTicks;
+      return ClientRuntimeStateAccess.level(this.minecraft) == null ? ConfigSoundsLogic.menuMaxDelayTicks : ConfigSoundsLogic.maxDelayTicks;
    }
 
    @Unique
