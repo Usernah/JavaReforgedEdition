@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.locks.LockSupport;
 import net.alnv.javareforged.LocalPLayerAPI.context.ClientHostRuntime;
 import net.alnv.javareforged.LocalPLayerAPI.context.MinecraftHostBridge;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficController;
@@ -12,6 +13,7 @@ import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficContextResolver;
 import net.alnv.javareforged.LocalPLayerAPI.split.GpuTrafficStage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.SectionBufferBuilderPool;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import org.spongepowered.asm.mixin.Final;
@@ -20,6 +22,7 @@ import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(SectionRenderDispatcher.class)
@@ -33,6 +36,22 @@ public abstract class SectionRenderDispatcherMixin {
     @Shadow
     @Final
     private SectionBufferBuilderPool bufferPool;
+
+    @Redirect(
+        method = "runTask",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/SectionBufferBuilderPool;acquire()Lnet/minecraft/client/renderer/SectionBufferBuilderPack;"
+        )
+    )
+    private SectionBufferBuilderPack tsw$waitForAvailableBufferPack(SectionBufferBuilderPool pool) {
+        SectionBufferBuilderPack bufferPack = pool.acquire();
+        while (bufferPack == null && !this.closed) {
+            LockSupport.parkNanos(this, 250_000L);
+            bufferPack = pool.acquire();
+        }
+        return bufferPack;
+    }
 
     /**
      * @author Codex

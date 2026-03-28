@@ -153,19 +153,14 @@ public abstract class GameRendererMixin {
         ClientHostRuntime runtime = ((MinecraftHostBridge)this.minecraft).tsw$getClientHostRuntime();
         int[] visibleContextIds = runtime.visibleContextSlots();
         if (visibleContextIds.length <= 1 || this.minecraft.getOverlay() != null) {
-            runtime.publishSharedTerrainFrameState();
             instance.renderLevel(deltaTracker);
             return;
         }
 
         this.tsw$skipSingleWorldPass = true;
-        GpuTrafficController.beginFrame(visibleContextIds);
         try {
             int fullWidth = this.minecraft.getMainRenderTarget().viewWidth;
             int fullHeight = this.minecraft.getMainRenderTarget().viewHeight;
-            runtime.publishSharedTerrainFrameState();
-            this.tsw$prepareVisibleWorldFrames(deltaTracker, runtime, visibleContextIds, fullWidth, fullHeight);
-            runtime.publishSharedTerrainFrameState();
             for (int clientContextId : visibleContextIds) {
                 Viewport viewport = runtime.viewportForContext(clientContextId, fullWidth, fullHeight);
                 if (viewport.isEmpty()) {
@@ -174,7 +169,6 @@ public abstract class GameRendererMixin {
 
                 ClientContextExecution.runWithPresentationContext(this.minecraft, clientContextId, () -> {
                     this.tsw$resetSplitRenderState();
-                    GpuTrafficController.beginSlotTurn(clientContextId);
                     try {
                         if (!runtime.isContextRenderable(clientContextId)) {
                             this.tsw$prepareViewportForScreenOnlyPass(runtime, clientContextId, viewport);
@@ -183,15 +177,11 @@ public abstract class GameRendererMixin {
 
                         this.tsw$renderLevelPass(deltaTracker, clientContextId, viewport);
                     } finally {
-                        // Run deferred uploads against a neutral GL state instead of the tail of the previous world pass.
-                        this.tsw$resetSplitRenderState();
-                        GpuTrafficController.endSlotTurn(clientContextId);
                         this.tsw$resetSplitRenderState();
                     }
                 });
             }
         } finally {
-            GpuTrafficController.endFrame();
             ViewportRenderContext.end();
             runtime.restorePrimaryTerrainRendererLevel();
             this.minecraft.getEntityRenderDispatcher().setLevel(runtime.primaryContext().level());
@@ -440,7 +430,6 @@ public abstract class GameRendererMixin {
     private void tsw$renderContextWorld(DeltaTracker deltaTracker, GameRenderer contextGameRenderer, Viewport viewport) {
         this.minecraft.getMainRenderTarget().bindWrite(true);
         this.tsw$applyViewport(viewport, this.minecraft.getMainRenderTarget().viewHeight);
-        GpuTrafficController.drainCurrentSlotUploads();
         contextGameRenderer.renderLevel(deltaTracker);
         ClientRuntimeStateAccess.levelRenderer(this.minecraft).doEntityOutline();
     }

@@ -20,6 +20,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
+import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.Component;
 
 import static net.alnv.javareforged.Javareforged.MODID;
@@ -68,7 +69,11 @@ public class HomeLayout extends UILayout implements LoadingOverlayReady {
                     this.startExit(() -> {
                         Button_Renders.resetSelection();
                         System.out.println("HomeLayout: requesting WorldListOverlay");
+                        /*
                         screen.showOverlay(new WorldListOverlay(this)).fade(250).start();
+
+                         */
+                        Minecraft.getInstance().setScreen(new SelectWorldScreen(screen));
                     });
                 })
                 .withRenderer((gui, widget, mouseX, mouseY, partialTick) ->

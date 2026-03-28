@@ -81,6 +81,7 @@ import org.slf4j.Logger;
 import net.alnv.javareforged.mixin.multiLocalPLayer.ViewAreaAccessor;
 
 public final class ClientHostRuntime {
+    private static final boolean SHARED_TERRAIN_PIPELINE_ENABLED = false;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int MAX_SECONDARY_CONTEXTS = ClientContextManager.MAX_CLIENT_CONTEXTS - 1;
     private static final Executor DIRECT_EXECUTOR = Runnable::run;
@@ -994,7 +995,7 @@ public final class ClientHostRuntime {
         boolean createdLevelRenderer = false;
         boolean primaryContext = clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID;
         LevelRenderer primaryLevelRenderer = primaryRenderContext.levelRenderer();
-        boolean sharePrimaryTerrainRenderer = !primaryContext && primaryLevelRenderer != null;
+        boolean sharePrimaryTerrainRenderer = SHARED_TERRAIN_PIPELINE_ENABLED && !primaryContext && primaryLevelRenderer != null;
 
         if (gui == null || (!primaryContext && isBorrowed(gui, primaryRenderContext.gui()))) {
             gui = new Gui(minecraft);
@@ -1171,7 +1172,9 @@ public final class ClientHostRuntime {
     }
 
     public boolean isSharedTerrainRenderer(int clientContextId, @Nullable LevelRenderer levelRenderer) {
-        return clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID && this.isPrimaryTerrainRenderer(levelRenderer);
+        return SHARED_TERRAIN_PIPELINE_ENABLED
+            && clientContextId != ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID
+            && this.isPrimaryTerrainRenderer(levelRenderer);
     }
 
     public void prepareTerrainRendererForContext(int clientContextId) {
@@ -1182,6 +1185,13 @@ public final class ClientHostRuntime {
         ClientContext context = this.clientContextManager.getOrCreateContext(clientContextId);
         LevelRenderer levelRenderer = context.renderContext().levelRenderer();
         if (levelRenderer == null) {
+            return;
+        }
+
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED) {
+            if (((LevelRendererLevelAccessor)levelRenderer).tsw$getLevelReference() != context.level()) {
+                levelRenderer.setLevel(context.level());
+            }
             return;
         }
 
@@ -1206,6 +1216,10 @@ public final class ClientHostRuntime {
             return;
         }
 
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED) {
+            return;
+        }
+
         if (clientContextId == ClientContextManager.PRIMARY_CLIENT_CONTEXT_ID || this.isSharedTerrainRenderer(clientContextId, levelRenderer)) {
             this.captureSharedTerrainState(clientContextId, levelRenderer);
         }
@@ -1220,7 +1234,11 @@ public final class ClientHostRuntime {
     }
 
     public void publishSharedTerrainFrameState() {
-            this.enqueuePendingSharedTerrainUploads();
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED) {
+            return;
+        }
+
+        this.enqueuePendingSharedTerrainUploads();
         GpuTrafficController.drainSharedTerrainUploads();
 
         boolean invalidateViews = this.stagedTerrainInvalidation.getAndSet(false);
@@ -1257,11 +1275,13 @@ public final class ClientHostRuntime {
     }
 
     public boolean shouldUseSharedTerrainCompileScheduler(@Nullable LevelRenderer levelRenderer) {
-        return this.isPrimaryTerrainRenderer(levelRenderer);
+        return SHARED_TERRAIN_PIPELINE_ENABLED && this.isPrimaryTerrainRenderer(levelRenderer);
     }
 
     public void ensureSharedTerrainVisibleSections(LevelRenderer levelRenderer, int clientContextId) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer) || !ClientContextManager.isValidClientContextId(clientContextId)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED
+            || !this.isPrimaryTerrainRenderer(levelRenderer)
+            || !ClientContextManager.isValidClientContextId(clientContextId)) {
             return;
         }
 
@@ -1279,7 +1299,9 @@ public final class ClientHostRuntime {
     }
 
     public void prepareSharedTerrainPrepass(LevelRenderer levelRenderer, int clientContextId, @Nullable Camera camera) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer) || !ClientContextManager.isValidClientContextId(clientContextId)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED
+            || !this.isPrimaryTerrainRenderer(levelRenderer)
+            || !ClientContextManager.isValidClientContextId(clientContextId)) {
             return;
         }
 
@@ -1301,7 +1323,7 @@ public final class ClientHostRuntime {
     }
 
     public void compileSharedTerrainSections(LevelRenderer levelRenderer) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED || !this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
@@ -1673,7 +1695,7 @@ public final class ClientHostRuntime {
     }
 
     public void onSharedTerrainSectionCompiled(LevelRenderer levelRenderer, SectionRenderDispatcher.RenderSection renderSection) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED || !this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
@@ -1688,7 +1710,7 @@ public final class ClientHostRuntime {
     }
 
     public void onSharedTerrainSectionDirty(LevelRenderer levelRenderer, int sectionX, int sectionY, int sectionZ, boolean reRenderOnMainThread) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED || !this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
@@ -1697,7 +1719,7 @@ public final class ClientHostRuntime {
     }
 
     public void onSharedTerrainChunkLoaded(LevelRenderer levelRenderer, ChunkPos chunkPos) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED || !this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
@@ -1712,7 +1734,7 @@ public final class ClientHostRuntime {
     }
 
     public void invalidateSharedTerrainViews(LevelRenderer levelRenderer) {
-        if (!this.isPrimaryTerrainRenderer(levelRenderer)) {
+        if (!SHARED_TERRAIN_PIPELINE_ENABLED || !this.isPrimaryTerrainRenderer(levelRenderer)) {
             return;
         }
 
